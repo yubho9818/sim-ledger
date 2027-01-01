@@ -77,12 +77,18 @@ MockSheet.prototype.setFrozenRows = function (n) { this.frozenRows = n; };
 MockSheet.prototype.getMaxRows = function () { return 1000; };
 
 var __mockSheet = null;
+var __mockSheets = {};
 var __mockTz = '';
 var SpreadsheetApp = {
   getActiveSpreadsheet: function () {
     return {
-      getSheetByName: function (name) { return (__mockSheet && __mockSheet.name === name) ? __mockSheet : null; },
-      insertSheet: function (name) { __mockSheet = new MockSheet(name); return __mockSheet; },
+      getSheetByName: function (name) { return Object.prototype.hasOwnProperty.call(__mockSheets, name) ? __mockSheets[name] : null; },
+      insertSheet: function (name) {
+        var sh = new MockSheet(name);
+        __mockSheets[name] = sh;
+        if (name === 'Transactions' || !__mockSheet) __mockSheet = sh;
+        return sh;
+      },
       setSpreadsheetTimeZone: function (tz) { __mockTz = tz; }
     };
   }

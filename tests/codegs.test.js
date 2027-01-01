@@ -43,16 +43,18 @@
     eq(r.pong, true, 'pong');
     eq(r.app, '심동섭 가계부', 'app');
   });
-  test('02 setupSheet — Transactions 시트/헤더 11개 + 토큰 생성', function () {
+  test('02 setupSheet — Transactions 시트/헤더 12개(wallet 포함) + Meta 시트 + 토큰 생성', function () {
     var t = setupSheet();
     ok(/^sim_[0-9a-f]{20}$/.test(t), 'token format: ' + t);
     TOKEN = t;
     eq(__mockSheet.name, 'Transactions', 'sheet name');
     eq(rowCount(), 1, 'header row');
     var header = __mockSheet.rows[0];
-    eq(header.length, 11, '11 columns');
-    eq(header.join(','), 'id,date,time,type,amount,merchant,category,memo,raw,createdAt,excludeBudget', 'headers');
+    eq(header.length, 12, '12 columns');
+    eq(header.join(','), 'id,date,time,type,amount,merchant,category,memo,raw,createdAt,excludeBudget,wallet', 'headers');
     eq(__mockTz, 'Asia/Seoul', 'timezone');
+    ok(!!__mockSheets['Meta'], 'Meta sheet created');
+    eq(__mockSheets['Meta'].rows[0].join(','), 'key,value,updatedAt', 'Meta headers');
     ok(__serverLogs.join('\n').indexOf(t) !== -1, 'token logged');
   });
   test('03 토큰이 설정되면 토큰 없는 요청은 unauthorized', function () {
@@ -263,7 +265,7 @@
     var feb = get({ action: 'list', token: TOKEN, month: '2027-02' });
     eq(feb.transactions.length, 0, 'no feb rows');
     // _rowIndex 같은 내부 필드는 나가지 않는다
-    eq(Object.keys(all.transactions[0]).sort().join(','), 'amount,category,createdAt,date,excludeBudget,id,memo,merchant,raw,time,type', 'public fields');
+    eq(Object.keys(all.transactions[0]).sort().join(','), 'amount,category,createdAt,date,excludeBudget,id,memo,merchant,raw,time,type,wallet', 'public fields');
     ok(typeof all.transactions[0].createdAt === 'number', 'createdAt numeric');
   });
   test('24 form-encoded 본문도 처리', function () {
@@ -301,6 +303,132 @@
     eq(r3.added[0].type, 'expense', 'auto pay is expense');
     eq(r3.added[0].category, '기타', 'auto pay category');
     eq(r3.added[0].memo, '자동이체', 'auto pay memo');
+  });
+
+  console.log('\n[5] v2.0 — 지갑(wallet) · Meta(지갑 이름·고정 지출)');
+  test('29 notify — 기본 지갑 toss, wallet 을 보내면 savings 로 저장', function () {
+    var r1 = post({ token: TOKEN, text: '[토스뱅크] 1,000원 결제 · 편의점', date: '2027-01-11', time: '09:00' });
+    eq(r1.added.length, 1, 'added1');
+    eq(r1.added[0].wallet, 'toss', 'default toss');
+    var r2 = post({ token: TOKEN, text: '[토스뱅크] 2,000원 결제 · 편의점', date: '2027-01-11', time: '09:01', wallet: 'savings' });
+    eq(r2.added.length, 1, 'added2');
+    eq(r2.added[0].wallet, 'savings', 'explicit savings');
+  });
+  test('30 add / update — wallet 저장·보정, 잘못된 값은 toss', function () {
+    var r = post({ token: TOKEN, action: 'add', item: { id: 'tx_wallet_1', date: '2027-01-12', time: '10:00', type: 'expense', amount: 50000, merchant: '청약', category: '이체', wallet: 'savings' } });
+    eq(r.ok, true, 'ok');
+    eq(r.added, true, 'added');
+    eq(r.transaction.wallet, 'savings', 'saved savings');
+    var r2 = post({ token: TOKEN, action: 'add', item: { id: 'tx_wallet_2', date: '2027-01-12', time: '10:01', type: 'expense', amount: 3000, merchant: '커피', category: '카페·간식', wallet: '???' } });
+    eq(r2.transaction.wallet, 'toss', 'unknown → toss');
+    eq(r2.transaction.category, '카페·간식', 'category kept');
+    var r3 = post({ token: TOKEN, action: 'update', item: { id: 'tx_wallet_2', date: '2027-01-12', time: '10:01', type: 'expense', amount: 3000, merchant: '커피', category: '카페·간식', wallet: 'savings' } });
+    eq(r3.updated, true, 'updated');
+    eq(r3.transaction.wallet, 'savings', 'wallet updated');
+    var list = get({ action: 'list', token: TOKEN, month: '2027-01' });
+    var found = list.transactions.filter(function (t) { return t.id === 'tx_wallet_2'; })[0];
+    eq(found.wallet, 'savings', 'listed wallet');
+  });
+  test('31 list 응답에 내역과 함께 meta 가 포함된다', function () {
+    var r = get({ action: 'list', token: TOKEN });
+    eq(r.ok, true, 'ok');
+    ok(!!r.meta && typeof r.meta === 'object', 'meta included');
+    eq(r.meta.wallets.toss.name, '토스', 'default toss name');
+    eq(r.meta.wallets.savings.name, '청약', 'default savings name');
+    eq(r.meta.wallets.savings.initialBalance, 0, 'default init');
+    eq(r.meta.fixedExpenses.length, 0, 'no fixed yet');
+    eq(r.meta.updatedAt, 0, 'updatedAt 0');
+  });
+  test('32 saveMeta — 지갑 이름·기준 잔액·고정 지출 저장 후 조회', function () {
+    var meta = {
+      wallets: { toss: { name: '토스뱅크', initialBalance: '1,250,000' }, savings: { name: '주택청약', initialBalance: 300000 } },
+      fixedExpenses: [
+        { id: 'fx_1', name: '통신비', amount: 39000, day: 15, category: '기타', wallet: 'toss', memo: '요금제' },
+        { id: 'fx_2', name: '넷플릭스', amount: '17,000원', day: 5, category: '문화·구독', wallet: 'savings', memo: '' }
+      ],
+      updatedAt: 1767230000000
+    };
+    var r = post({ token: TOKEN, action: 'saveMeta', meta: meta });
+    eq(r.ok, true, 'ok');
+    eq(r.meta.wallets.toss.name, '토스뱅크', 'toss renamed');
+    eq(r.meta.wallets.toss.initialBalance, 1250000, 'string balance parsed');
+    eq(r.meta.wallets.savings.name, '주택청약', 'savings renamed');
+    eq(r.meta.fixedExpenses.length, 2, 'two fixed');
+    eq(r.meta.fixedExpenses[0].day, 15, 'day');
+    eq(r.meta.fixedExpenses[1].amount, 17000, 'amount parsed');
+    eq(r.meta.fixedExpenses[1].wallet, 'savings', 'wallet');
+    eq(r.meta.updatedAt, 1767230000000, 'updatedAt');
+    var g = get({ action: 'meta', token: TOKEN });
+    eq(g.ok, true, 'meta ok');
+    eq(g.meta.wallets.toss.name, '토스뱅크', 'meta persisted');
+    eq(g.meta.fixedExpenses.length, 2, 'fixed persisted');
+    var l = get({ action: 'list', token: TOKEN });
+    eq(l.meta.wallets.savings.initialBalance, 300000, 'list meta persisted');
+  });
+  test('33 saveMeta — 잘못된 값은 보정해서 저장', function () {
+    var r = post({ token: TOKEN, action: 'saveMeta', meta: {
+      wallets: { toss: { name: '   ', initialBalance: 'abc' } },
+      fixedExpenses: [
+        { name: '', amount: 1000, day: 1 },
+        { name: '월세', amount: 0, day: 1 },
+        { name: '관리비', amount: 120000, day: 99, category: '없는카테고리', wallet: '???' },
+        null, 'bad'
+      ],
+      updatedAt: '1770000000000'
+    } });
+    eq(r.ok, true, 'ok');
+    eq(r.meta.wallets.toss.name, '토스', 'blank name → default');
+    eq(r.meta.wallets.toss.initialBalance, 0, 'bad balance → 0');
+    eq(r.meta.wallets.savings.name, '청약', 'missing savings → default');
+    eq(r.meta.fixedExpenses.length, 1, 'invalid fixed dropped');
+    var f = r.meta.fixedExpenses[0];
+    eq(f.name, '관리비', 'name');
+    eq(f.day, 31, 'day clamped');
+    eq(f.category, '기타', 'category fallback');
+    eq(f.wallet, 'toss', 'wallet fallback');
+    eq(r.meta.updatedAt, 1770000000000, 'updatedAt string parsed');
+    var metaSheet = __mockSheets['Meta'];
+    ok(!!metaSheet, 'Meta sheet exists');
+    eq(metaSheet.rows[0].join(','), 'key,value,updatedAt', 'Meta headers');
+  });
+  test('34 시트 wallet 칸에도 저장된다', function () {
+    var row = __mockSheet.rows.filter(function (r) { return r && r[0] === 'tx_wallet_1'; })[0];
+    ok(!!row, 'row exists');
+    eq(row[11], 'savings', 'sheet wallet cell');
+  });
+  test('35 v1.0(11열) 시트 자동 마이그레이션 — wallet 열 추가 + 빈 칸 toss', function () {
+    var saved = __mockSheet;
+    var old = new MockSheet('Transactions');
+    old.rows = [
+      ['id', 'date', 'time', 'type', 'amount', 'merchant', 'category', 'memo', 'raw', 'createdAt', 'excludeBudget'],
+      ['tx_old_1', '2026-11-01', '10:00', 'expense', 4500, '메가커피', '카페·간식', '', '[토스뱅크] 4,500원 결제 · 메가커피', 1767230000000, false]
+    ];
+    __mockSheets['Transactions'] = old;
+    __mockSheet = old;
+    try {
+      var r = get({ action: 'list', token: TOKEN });
+      eq(r.ok, true, 'ok');
+      eq(old.rows[0].length, 12, 'header has 12 columns');
+      eq(old.rows[0][11], 'wallet', 'wallet header added');
+      eq(old.rows[1][11], 'toss', 'blank wallet backfilled to toss');
+      eq(r.transactions.length, 1, 'old row listed');
+      eq(r.transactions[0].wallet, 'toss', 'old row wallet toss');
+      eq(r.transactions[0].amount, 4500, 'old row amount');
+      eq(r.meta.wallets.toss.name, '토스', 'meta still readable during migration');
+    } finally {
+      __mockSheets['Transactions'] = saved;
+      __mockSheet = saved;
+    }
+  });
+  test('36 setupSheet 재실행 — 12열 헤더 · Meta 유지 · 토큰 유지 · ping v2.0.0', function () {
+    var t = setupSheet();
+    eq(t, TOKEN, 'same token');
+    eq(__mockSheet.rows[0].length, 12, '12 headers');
+    eq(__mockSheet.rows[0][11], 'wallet', 'wallet header');
+    ok(!!__mockSheets['Meta'], 'Meta kept');
+    var p = get({ action: 'ping', token: TOKEN });
+    eq(p.version, '2.0.0', 'ping version');
+    ok(p.features.indexOf('wallet') !== -1 && p.features.indexOf('meta') !== -1, 'features');
   });
 
   console.log('\n========================================');

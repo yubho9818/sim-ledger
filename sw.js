@@ -1,10 +1,10 @@
 /*!
- * 심동섭 가계부 — Service Worker (오프라인 캐싱 v1.0.1)
+ * 심동섭 가계부 — Service Worker (오프라인 캐싱 v2.0.0)
  * ------------------------------------------------------------
  * · 같은 출처의 GET 요청만 캐시한다. (Apps Script 웹훅 POST/GET 은 그대로 네트워크로 보냄)
  * · Stale-While-Revalidate: 캐시로 바로 보여 주고, 뒤에서 새 파일을 받아 다음에 반영한다.
  */
-const CACHE_NAME = 'sim-ledger-v1.0.1';
+const CACHE_NAME = 'sim-ledger-v2.0.0';
 const PRECACHE_URLS = [
   './',
   './index.html',

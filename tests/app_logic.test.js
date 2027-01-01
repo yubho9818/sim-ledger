@@ -138,7 +138,8 @@
     eq(s.source, undefined, 'source removed');
     eq(s.amount, 4500, 'amount');
     eq(s.createdAt, 1767230000000, 'createdAt');
-    eq(Object.keys(s).length, 11, 'fields');
+    eq(s.wallet, 'toss', 'wallet default toss');
+    eq(Object.keys(s).length, 12, 'fields');
   });
 
   console.log('\n[5] CSV 내보내기');
@@ -257,13 +258,26 @@
     eq(L.getState().transactions.length, 0, 'empty');
     eq(L.ui.sheet, null, 'closed');
   });
-  test('23 doReset — 이 기기의 내역·설정 모두 초기화', function () {
-    L.setStateForTest({ transactions: [{ id: 'z', date: '2027-01-01', type: 'expense', amount: 5000, merchant: 'x', category: '기타', createdAt: 1 }], settings: { webhookUrl: 'https://example.com/exec', token: 't', budget: 300000 }, lastSyncAt: 123 });
+  test('23 doReset — 이 기기의 내역·설정·지갑·고정 지출 모두 초기화', function () {
+    L.setStateForTest({
+      transactions: [{ id: 'z', date: '2027-01-01', type: 'expense', amount: 5000, merchant: 'x', category: '기타', createdAt: 1 }],
+      settings: { webhookUrl: 'https://example.com/exec', token: 't', budget: 300000 },
+      wallets: { toss: { name: '토스뱅크', initialBalance: 100000 }, savings: { name: '청약통장', initialBalance: 500000 } },
+      fixedExpenses: [{ id: 'fx1', name: '통신비', amount: 39000, day: 15, category: '기타', wallet: 'toss' }],
+      metaUpdatedAt: 123,
+      lastSyncAt: 123
+    });
     L.doReset();
     var st = L.getState();
     eq(st.transactions.length, 0, 'transactions cleared');
     eq(st.settings.webhookUrl, '', 'url cleared');
     eq(st.settings.budget, 0, 'budget cleared');
+    eq(st.wallets.toss.name, '토스', 'toss wallet reset');
+    eq(st.wallets.toss.initialBalance, 0, 'toss balance reset');
+    eq(st.wallets.savings.name, '청약', 'savings wallet reset');
+    eq(st.wallets.savings.initialBalance, 0, 'savings balance reset');
+    eq(st.fixedExpenses.length, 0, 'fixed expenses cleared');
+    eq(st.metaUpdatedAt, 0, 'meta cleared');
     eq(st.lastSyncAt, 0, 'lastSyncAt cleared');
   });
 
@@ -281,6 +295,9 @@
     ok(h.indexOf('스타벅스') !== -1, 'recent item');
     ok(h.indexOf('id="quickForm"') !== -1, 'quick form');
     ok(h.indexOf('토스 알림 붙여넣기') !== -1, 'paste button');
+    ok(h.indexOf('총 자산') !== -1 && h.indexOf('토스') !== -1 && h.indexOf('청약') !== -1, 'asset card with two wallets');
+    ok(h.indexOf('고정 지출') !== -1, 'fixed card');
+    ok(h.indexOf('리포트 보기') !== -1, 'report link');
   });
   test('25 calendarHtml — 날짜별 합계와 선택일 패널', function () {
     var h = L.calendarHtml();
@@ -303,6 +320,10 @@
     ok(h.indexOf('id="setUrl"') !== -1 && h.indexOf('id="setToken"') !== -1 && h.indexOf('id="setBudget"') !== -1, 'inputs');
     ok(h.indexOf('연결 테스트') !== -1 && h.indexOf('지금 동기화') !== -1, 'buttons');
     ok(h.indexOf('토스 알림 파서 테스트') !== -1, 'parser test');
+    ok(h.indexOf('id="walletSection"') !== -1 && h.indexOf('자산 지갑') !== -1, 'wallet section');
+    ok(h.indexOf('id="walletName-toss"') !== -1 && h.indexOf('id="walletInit-savings"') !== -1, 'wallet name/balance inputs');
+    ok(h.indexOf('id="fixedSection"') !== -1 && h.indexOf('고정 지출') !== -1, 'fixed section');
+    ok(h.indexOf('data-action="open-fixed-new"') !== -1, 'fixed add button');
     ok(h.indexOf('아이폰 단축어 자동화 설정') !== -1, 'shortcut guide');
     ok(h.indexOf('CSV 내보내기') !== -1 && h.indexOf('전체 초기화') !== -1, 'data');
   });
@@ -333,6 +354,483 @@
     ok(all.indexOf('undefined') === -1, 'no undefined');
     ok(all.indexOf('NaN') === -1, 'no NaN');
     ok(all.indexOf('[object Object]') === -1, 'no object');
+  });
+
+  console.log('\n[9] 지갑 2개 (토스 / 청약) · 잔액 계산 · 지갑 간 이동');
+  function walletSample() {
+    return {
+      wallets: {
+        toss: { name: '토스', initialBalance: 1000000 },
+        savings: { name: '청약', initialBalance: 500000 }
+      },
+      transactions: [
+        { id: 'w1', date: '2027-01-02', time: '10:00', type: 'expense', amount: 10000, merchant: '커피', category: '카페·간식', wallet: 'toss', createdAt: 1 },
+        { id: 'w2', date: '2027-01-03', time: '10:00', type: 'expense', amount: 20000, merchant: '편의점', category: '편의점·마트', createdAt: 2 },
+        { id: 'w3', date: '2027-01-04', time: '10:00', type: 'income', amount: 50000, merchant: '월급', category: '수입', wallet: 'toss', createdAt: 3 },
+        { id: 'w4', date: '2027-01-05', time: '10:00', type: 'refund', amount: 5000, merchant: '커피', category: '카페·간식', wallet: 'toss', createdAt: 4 },
+        { id: 'w5', date: '2027-01-06', time: '10:00', type: 'expense', amount: 100000, merchant: '청약 자동이체', category: '기타', wallet: 'savings', createdAt: 5 },
+        { id: 'w6', date: '2027-01-07', time: '10:00', type: 'transfer_in', amount: 300000, merchant: '토스에서 이동', category: '이체', wallet: 'savings', createdAt: 6 },
+        { id: 'w7', date: '2027-01-08', time: '10:00', type: 'transfer_out', amount: 300000, merchant: '청약으로 이동', category: '이체', wallet: 'toss', createdAt: 7 },
+        { id: 'w8', date: '2027-01-09', time: '10:00', type: 'income', amount: 3000, merchant: '이자', category: '수입', wallet: 'savings', createdAt: 8 }
+      ]
+    };
+  }
+  test('31 walletBalances — 기준 잔액 + 지갑별 수입/환불/이체 − 지출/출금, wallet 없음은 toss', function () {
+    L.setStateForTest(walletSample());
+    var b = L.walletBalances();
+    // 토스: 1,000,000 -10,000 -20,000 +50,000 +5,000 -300,000 = 725,000
+    eq(b.toss, 725000, 'toss balance');
+    // 청약: 500,000 -100,000 +300,000 +3,000 = 703,000
+    eq(b.savings, 703000, 'savings balance');
+    eq(b.total, 1428000, 'total assets');
+    var legacy = L.normalizeTx({ id: 'old', date: '2027-01-01', type: 'expense', amount: 1000, merchant: 'x', category: '기타' });
+    eq(legacy.wallet, 'toss', 'legacy tx wallet toss');
+    eq(L.normalizeTx({ id: 'sv', date: '2027-01-01', type: 'expense', amount: 1000, wallet: ' SAVINGS ' }).wallet, 'savings', 'wallet normalized');
+    eq(L.walletDelta(L.getState().transactions, 'savings'), 203000, 'savings delta');
+    eq(L.walletDelta(L.getState().transactions, 'toss'), -275000, 'toss delta');
+  });
+  test('32 updateWallet — 지갑 이름·기준 잔액 수정, 빈 이름은 기본값', function () {
+    L.setStateForTest(walletSample());
+    var w1 = L.updateWallet('toss', { name: '토스뱅크', initialBalance: '1,000,000' });
+    eq(w1.name, '토스뱅크', 'renamed toss');
+    eq(w1.initialBalance, 1000000, 'balance parsed with comma');
+    var w2 = L.updateWallet('savings', { name: '   ', initialBalance: '-2000' });
+    eq(w2.name, '청약', 'blank name falls back');
+    eq(w2.initialBalance, -2000, 'negative balance allowed');
+    var b = L.walletBalances();
+    eq(b.savings, 201000, 'savings balance with negative initial');
+    eq(b.total, 926000, 'total');
+    var st = L.getState();
+    ok(st.metaDirty === true && st.metaUpdatedAt > 0, 'meta dirty touched');
+    var meta = L.serializeMeta();
+    eq(meta.wallets.toss.name, '토스뱅크', 'serialized name');
+    var back = L.normalizeMeta(meta);
+    eq(back.wallets.toss.initialBalance, 1000000, 'meta roundtrip');
+  });
+  test('33 addWalletTransfer — 토스 → 청약 10만원 이체 2건 생성, 총자산 유지·통계 이체 제외와 호환', function () {
+    L.setStateForTest(walletSample());
+    var before = L.walletBalances();
+    var brBefore = L.categoryBreakdown(L.monthTx('2027-01'), { excludeTransfer: true });
+    var res = L.addWalletTransfer({ from: 'toss', to: 'savings', amount: '100,000', date: '2027-01-10', memo: '청약 납입' });
+    ok(!!res && !!res.out && !!res.inn, 'returns pair');
+    var st = L.getState();
+    eq(st.transactions.length, 10, 'two tx added');
+    eq(res.out.type, 'transfer_out', 'out type');
+    eq(res.out.wallet, 'toss', 'out wallet');
+    eq(res.out.category, '이체', 'out category');
+    eq(res.out.amount, 100000, 'out amount');
+    eq(res.out.memo, '청약 납입', 'out memo');
+    eq(res.inn.type, 'transfer_in', 'in type');
+    eq(res.inn.wallet, 'savings', 'in wallet');
+    eq(res.inn.category, '이체', 'in category');
+    eq(res.out.createdAt, res.inn.createdAt, 'same createdAt pair marker');
+    var after = L.walletBalances();
+    eq(after.toss, before.toss - 100000, 'toss decreased');
+    eq(after.savings, before.savings + 100000, 'savings increased');
+    eq(after.total, before.total, 'total assets unchanged');
+    var tot = L.computeTotals(L.monthTx('2027-01'));
+    eq(tot.spend, 125000, 'spend unchanged by wallet transfer');
+    eq(tot.transferOut, 400000, 'transferOut includes wallet transfer');
+    eq(tot.transferIn, 400000, 'transferIn includes wallet transfer');
+    var brAfter = L.categoryBreakdown(L.monthTx('2027-01'), { excludeTransfer: true, excludeBudget: true });
+    eq(brAfter.total, brBefore.total, '이체 제외 통계 unchanged');
+    var brWithTr = L.categoryBreakdown(L.monthTx('2027-01'), { excludeTransfer: false, excludeBudget: true });
+    eq(brWithTr.total, brBefore.total, '이체 포함 통계에서도 보냄·받음이 상쇄돼 지갑 이동은 순지출 0');
+    ok(!brAfter.items.some(function (it) { return it.category === '이체'; }), '이체 제외 통계에 이체 카테고리 없음');
+  });
+  test('34 지갑 이동 짝 삭제 — 한쪽을 지우면 양쪽이 함께 지워지고 잔액 복구', function () {
+    L.setStateForTest(walletSample());
+    var before = L.walletBalances();
+    var res = L.addWalletTransfer({ from: 'savings', to: 'toss', amount: 50000, date: '2027-01-11', memo: '빼기' });
+    eq(res.out.wallet, 'savings', 'from savings');
+    eq(res.inn.wallet, 'toss', 'to toss');
+    eq(L.getState().transactions.length, 10, 'added 2');
+    var pair = L.findTransferPair(res.out);
+    ok(!!pair && pair.id === res.inn.id, 'pair found');
+    L.openEditModal(res.out.id);
+    L.doDelete();
+    eq(L.getState().transactions.length, 8, 'both removed');
+    var after = L.walletBalances();
+    eq(after.toss, before.toss, 'toss restored');
+    eq(after.savings, before.savings, 'savings restored');
+    eq(L.addWalletTransfer({ from: 'toss', to: 'toss', amount: 1000 }), null, 'same wallet rejected');
+    eq(L.addWalletTransfer({ from: 'toss', to: 'savings', amount: 0 }), null, 'zero amount rejected');
+  });
+  test('35 saveEditFromForm — 내역 모달에서 지갑 선택·수정', function () {
+    L.setStateForTest(null);
+    L.openEditModal(null, { date: '2027-01-10' });
+    eq(L.ui.modal.draft.wallet, 'toss', 'new tx default wallet toss');
+    var d = L.ui.modal.draft;
+    d.type = 'expense'; d.amount = '50000'; d.merchant = '청약'; d.category = '기타'; d.wallet = 'savings'; d.date = '2027-01-10'; d.time = '09:00';
+    L.saveEditFromForm();
+    var tx = L.getState().transactions[0];
+    eq(tx.wallet, 'savings', 'saved to savings');
+    L.openEditModal(tx.id);
+    eq(L.ui.modal.draft.wallet, 'savings', 'draft shows saved wallet');
+    L.ui.modal.draft.wallet = 'toss';
+    L.saveEditFromForm();
+    eq(L.getState().transactions[0].wallet, 'toss', 'wallet changed to toss');
+    // 수정 모달 HTML에 지갑 선택 세그먼트가 들어간다
+    L.openEditModal(tx.id);
+    var eh = L.editSheetHtml();
+    ok(eh.indexOf('aria-label="지갑"') !== -1 && eh.indexOf('name="editWallet"') !== -1, 'wallet segment in edit sheet');
+    L.closeSheet();
+    var parsed = TossParser.parseNotification('[토스뱅크] 3,000원 결제 · 커피');
+    var qtx = L.addTransaction(parsed, { source: 'quick', wallet: 'savings' });
+    eq(qtx.wallet, 'savings', 'quick transaction wallet option');
+  });
+
+  console.log('\n[10] 고정 지출 — 등록·반영·중복 방지');
+  test('36 saveFixedFromForm — 고정 지출 추가 (이름/금액/결제일/카테고리/지갑/메모)', function () {
+    L.setStateForTest(null);
+    L.openFixedModal(null);
+    var d = L.ui.fixedModal.draft;
+    d.name = '통신비'; d.amount = '39,000원'; d.day = '15'; d.category = '기타'; d.wallet = 'toss'; d.memo = '요금제';
+    L.saveFixedFromForm();
+    var st = L.getState();
+    eq(st.fixedExpenses.length, 1, 'one fixed');
+    var f = st.fixedExpenses[0];
+    eq(f.name, '통신비', 'name');
+    eq(f.amount, 39000, 'amount');
+    eq(f.day, 15, 'day');
+    eq(f.category, '기타', 'category');
+    eq(f.wallet, 'toss', 'wallet');
+    eq(f.memo, '요금제', 'memo');
+    ok(/^fx_/.test(f.id), 'id');
+    eq(L.ui.sheet, null, 'closed');
+    ok(st.metaDirty === true && st.metaUpdatedAt > 0, 'meta touched for sync');
+  });
+  test('37 saveFixedFromForm — 검증 오류(이름 없음/금액 0)면 저장하지 않는다', function () {
+    L.openFixedModal(null);
+    L.ui.fixedModal.draft.name = '  ';
+    L.ui.fixedModal.draft.amount = '1000';
+    L.saveFixedFromForm();
+    ok(L.ui.fixedModal.error.indexOf('이름') !== -1, 'name error');
+    L.ui.fixedModal.draft.name = '넷플릭스';
+    L.ui.fixedModal.draft.amount = '0';
+    L.saveFixedFromForm();
+    ok(L.ui.fixedModal.error.indexOf('금액') !== -1, 'amount error');
+    eq(L.getState().fixedExpenses.length, 1, 'not saved');
+    L.ui.sheet = null; L.ui.fixedModal = null;
+  });
+  test('38 고정 지출 수정·삭제 (openFixedModal / doFixedDelete)', function () {
+    var id = L.getState().fixedExpenses[0].id;
+    L.openFixedModal(id);
+    eq(L.ui.fixedModal.mode, 'edit', 'edit mode');
+    L.ui.fixedModal.draft.amount = '45000';
+    L.ui.fixedModal.draft.wallet = 'savings';
+    L.ui.fixedModal.draft.day = '25';
+    L.saveFixedFromForm();
+    eq(L.getState().fixedExpenses.length, 1, 'still one');
+    eq(L.getState().fixedExpenses[0].amount, 45000, 'amount updated');
+    eq(L.getState().fixedExpenses[0].wallet, 'savings', 'wallet updated');
+    eq(L.getState().fixedExpenses[0].day, 25, 'day updated');
+    eq(L.getState().fixedExpenses[0].id, id, 'id kept');
+    L.openFixedModal(id);
+    L.doFixedDelete();
+    eq(L.getState().fixedExpenses.length, 0, 'deleted');
+    eq(L.ui.sheet, null, 'closed');
+  });
+  function fixedSample() {
+    return {
+      settings: { webhookUrl: '', token: '', budget: 500000 },
+      wallets: { toss: { name: '토스', initialBalance: 1000000 }, savings: { name: '청약', initialBalance: 100000 } },
+      fixedExpenses: [
+        { id: 'fx_phone', name: '통신비', amount: 39000, day: 15, category: '기타', wallet: 'toss', memo: '요금제' },
+        { id: 'fx_rent', name: '월세', amount: 300000, day: 31, category: '기타', wallet: 'toss', memo: '' },
+        { id: 'fx_save', name: '청약 납입', amount: 100000, day: 5, category: '기타', wallet: 'savings', memo: '' }
+      ],
+      transactions: []
+    };
+  }
+  test('39 normalizeFixed · 결제일 보정 (31일→그 달 마지막 날)', function () {
+    var f = L.normalizeFixed({ name: '월세', amount: '1,200,000원', day: 99, category: '없는카테고리', wallet: 'SAVINGS' });
+    eq(f.amount, 1200000, 'amount');
+    eq(f.day, 31, 'day clamped 31');
+    eq(f.category, '기타', 'category fallback');
+    eq(f.wallet, 'savings', 'wallet normalized');
+    eq(L.normalizeFixed({ name: '', amount: 1000, day: 1 }), null, 'empty name dropped');
+    eq(L.normalizeFixed({ name: 'x', amount: 0, day: 1 }), null, 'zero amount dropped');
+    eq(L.daysInMonth('2027-02'), 28, 'feb 2027');
+    eq(L.daysInMonth('2028-02'), 29, 'feb 2028 leap');
+    eq(L.daysInMonth('2027-01'), 31, 'jan');
+    eq(L.fixedDateInMonth({ day: 31 }, '2027-02'), '2027-02-28', 'day 31 → feb 28');
+    eq(L.fixedDateInMonth({ day: 31 }, '2028-02'), '2028-02-29', 'day 31 → leap feb 29');
+    eq(L.fixedDateInMonth({ day: 15 }, '2027-04'), '2027-04-15', 'normal day');
+  });
+  test('40 fixedSummary — 반영 전 미반영 건수와 합계', function () {
+    L.setStateForTest(fixedSample());
+    var fs = L.fixedSummary('2027-02');
+    eq(fs.count, 3, 'count');
+    eq(fs.total, 439000, 'total');
+    eq(fs.reflected, 0, 'reflected');
+    eq(fs.pending, 3, 'pending');
+    eq(fs.pendingAmount, 439000, 'pending amount');
+  });
+  test('41 reflectFixedExpenses — 이번 달 내역에 반영, 지갑·카테고리·날짜 반영', function () {
+    L.setStateForTest(fixedSample());
+    var res = L.reflectFixedExpenses('2027-02');
+    eq(res.added, 3, 'added 3');
+    eq(res.skipped, 0, 'skipped 0');
+    var st = L.getState();
+    eq(st.transactions.length, 3, 'three tx');
+    var rent = st.transactions.filter(function (t) { return t.id === 'fxref-fx_rent-2027-02'; })[0];
+    ok(!!rent, 'rent tx id deterministic');
+    eq(rent.date, '2027-02-28', 'day 31 clamped to Feb 28');
+    eq(rent.type, 'expense', 'type expense');
+    eq(rent.amount, 300000, 'amount');
+    eq(rent.merchant, '월세', 'merchant = name');
+    eq(rent.category, '기타', 'category');
+    eq(rent.wallet, 'toss', 'wallet toss');
+    eq(rent.source, 'fixed', 'source fixed');
+    eq(rent.raw, '고정지출 2027-02 · 월세', 'raw marker');
+    eq(L.fixedKeyOf(rent), 'fx_rent:2027-02', 'fixedKey derived from id');
+    var save = st.transactions.filter(function (t) { return t.merchant === '청약 납입'; })[0];
+    eq(save.wallet, 'savings', 'savings fixed tx wallet');
+    eq(save.date, '2027-02-05', 'day 5');
+    eq(save.memo, '', 'memo');
+    var phone = st.transactions.filter(function (t) { return t.merchant === '통신비'; })[0];
+    eq(phone.date, '2027-02-15', 'day 15');
+    eq(phone.memo, '요금제', 'memo carried');
+    var fs = L.fixedSummary('2027-02');
+    eq(fs.reflected, 3, 'all reflected');
+    eq(fs.pending, 0, 'none pending');
+    ok(L.isFixedReflected('fx_phone', '2027-02'), 'isFixedReflected true');
+    ok(!L.isFixedReflected('fx_phone', '2027-03'), 'other month not reflected');
+  });
+  test('42 고정 지출 중복 방지 — 같은 달 두 번 반영해도 늘지 않는다', function () {
+    var res2 = L.reflectFixedExpenses('2027-02');
+    eq(res2.added, 0, 'no new tx');
+    eq(res2.skipped, 3, 'all skipped');
+    eq(L.getState().transactions.length, 3, 'still 3');
+    // 다른 달은 따로 반영된다
+    var mar = L.reflectFixedExpenses('2027-03', 'fx_phone');
+    eq(mar.added, 1, 'one added in March');
+    eq(mar.skipped, 0, 'none skipped');
+    eq(L.getState().transactions.length, 4, '4 total');
+    var fsMar = L.fixedSummary('2027-03');
+    eq(fsMar.reflected, 1, 'March reflected 1');
+    eq(fsMar.pending, 2, 'March pending 2');
+    var jan = L.reflectFixedExpenses('2027-01');
+    eq(jan.added, 3, 'january added 3');
+    var janRent = L.getState().transactions.filter(function (t) { return t.id === 'fxref-fx_rent-2027-01'; })[0];
+    eq(janRent.date, '2027-01-31', 'jan 31');
+  });
+  test('43 반영된 고정 지출이 지출 합계·예산 계산에 들어간다', function () {
+    var tot = L.computeTotals(L.monthTx('2027-02'));
+    eq(tot.spend, 439000, 'Feb spend includes fixed');
+    eq(tot.budgetSpend, 439000, 'Feb budget spend includes fixed (not excluded)');
+    var janTot = L.computeTotals(L.monthTx('2027-01'));
+    eq(janTot.spend, 439000, 'Jan spend = 3 fixed items');
+    var marTot = L.computeTotals(L.monthTx('2027-03'));
+    eq(marTot.spend, 39000, 'Mar spend = phone only');
+  });
+  test('44 반영 내역을 삭제하면 다시 반영할 수 있고, 고정 지출을 수정해도 중복되지 않는다', function () {
+    L.setStateForTest(fixedSample());
+    L.reflectFixedExpenses('2027-02');
+    eq(L.getState().transactions.length, 3, '3 reflected');
+    // 반영 내역 하나 삭제
+    L.openEditModal('fxref-fx_phone-2027-02');
+    L.doDelete();
+    eq(L.getState().transactions.length, 2, 'deleted one');
+    ok(!L.isFixedReflected('fx_phone', '2027-02'), 'no longer reflected');
+    var again = L.reflectFixedExpenses('2027-02');
+    eq(again.added, 1, 're-reflected');
+    eq(again.skipped, 2, 'others skipped');
+    // 고정 지출 금액을 바꿔도 그 달은 이미 반영돼 다시 생기지 않는다
+    var id = L.getState().fixedExpenses[0].id;
+    L.openFixedModal(id);
+    L.ui.fixedModal.draft.amount = '50000';
+    L.saveFixedFromForm();
+    var res3 = L.reflectFixedExpenses('2027-02');
+    eq(res3.added, 0, 'no duplicate after edit');
+    eq(L.getState().transactions.length, 3, 'still 3');
+  });
+
+  console.log('\n[11] 리포트 — 총평·전월 대비·핵심 지표·가맹점·카테고리 증감·6개월 추이');
+  function reportSample() {
+    return {
+      settings: { webhookUrl: '', token: '', budget: 300000 },
+      wallets: { toss: { name: '토스', initialBalance: 1000000 }, savings: { name: '청약', initialBalance: 500000 } },
+      fixedExpenses: [
+        { id: 'fx_phone', name: '통신비', amount: 40000, day: 15, category: '기타', wallet: 'toss', memo: '' },
+        { id: 'fx_sub', name: '넷플릭스', amount: 10000, day: 5, category: '문화·구독', wallet: 'toss', memo: '' }
+      ],
+      transactions: [
+        { id: 'r1', date: '2027-01-03', time: '12:00', type: 'expense', amount: 30000, merchant: '배달의민족', category: '식비', wallet: 'toss', createdAt: 1 },
+        { id: 'r2', date: '2027-01-04', time: '08:00', type: 'expense', amount: 5000, merchant: '스타벅스', category: '카페·간식', wallet: 'toss', createdAt: 2 },
+        { id: 'r3', date: '2027-01-06', time: '09:00', type: 'expense', amount: 5000, merchant: '스타벅스', category: '카페·간식', wallet: 'toss', createdAt: 3 },
+        { id: 'r4', date: '2027-01-08', time: '19:00', type: 'expense', amount: 20000, merchant: '배달의민족', category: '식비', wallet: 'toss', createdAt: 4 },
+        { id: 'r5', date: '2027-01-10', time: '10:00', type: 'expense', amount: 15000, merchant: '메가커피', category: '카페·간식', wallet: 'toss', createdAt: 5 },
+        { id: 'r6', date: '2027-01-12', time: '10:00', type: 'expense', amount: 200000, merchant: '병원', category: '의료·건강', wallet: 'toss', createdAt: 6, excludeBudget: true },
+        { id: 'r7', date: '2027-01-05', time: '10:00', type: 'income', amount: 100000, merchant: '월급', category: '수입', wallet: 'toss', createdAt: 7 },
+        { id: 'r8', date: '2027-01-09', time: '10:00', type: 'transfer_out', amount: 200000, merchant: '청약으로 이동', category: '이체', wallet: 'toss', raw: '지갑 이동 · 토스 → 청약 200,000원', createdAt: 8 },
+        { id: 'r9', date: '2027-01-09', time: '10:00', type: 'transfer_in', amount: 200000, merchant: '토스에서 이동', category: '이체', wallet: 'savings', raw: '지갑 이동 · 토스 → 청약 200,000원', createdAt: 8 },
+        { id: 'r10', date: '2027-01-11', time: '10:00', type: 'transfer_out', amount: 30000, merchant: '친구', category: '이체', wallet: 'toss', createdAt: 9 },
+        { id: 'fxref-fx_phone-2027-01', date: '2027-01-15', time: '09:00', type: 'expense', amount: 40000, merchant: '통신비', category: '기타', wallet: 'toss', createdAt: 10 },
+        { id: 'p1', date: '2026-12-05', time: '10:00', type: 'expense', amount: 30000, merchant: 'GYM', category: '의료·건강', wallet: 'toss', createdAt: 11 },
+        { id: 'p2', date: '2026-12-06', time: '10:00', type: 'expense', amount: 25000, merchant: '스타벅스', category: '카페·간식', wallet: 'toss', createdAt: 12 },
+        { id: 'p3', date: '2026-12-07', time: '10:00', type: 'expense', amount: 45000, merchant: '롯데마트', category: '편의점·마트', wallet: 'toss', createdAt: 13 },
+        { id: 'p4', date: '2026-12-10', time: '10:00', type: 'income', amount: 80000, merchant: '월급', category: '수입', wallet: 'toss', createdAt: 14 },
+        { id: 'q1', date: '2026-11-15', time: '10:00', type: 'expense', amount: 60000, merchant: '교통', category: '교통', wallet: 'toss', createdAt: 15 }
+      ]
+    };
+  }
+  test('45 buildReport — 전월 대비·일평균·월말 예상·최대 지출·고정/변동 비율', function () {
+    L.setStateForTest(reportSample());
+    var r = L.buildReport('2027-01', { excludeTransfer: true, excludeBudget: true, now: new Date(2027, 0, 15) });
+    eq(r.spend, 115000, 'spend (excludeBudget·transfer)');
+    eq(r.prevSpend, 100000, 'prev spend');
+    eq(r.diff, 15000, 'diff');
+    ok(Math.abs(r.diffPct - 15) < 0.001, 'diff pct 15%');
+    eq(r.income, 100000, 'income');
+    eq(r.prevIncome, 80000, 'prev income');
+    eq(r.net, 15000, 'net');
+    eq(r.prevNet, 20000, 'prev net');
+    eq(r.monthState, 'current', 'current month');
+    eq(r.elapsedDays, 15, 'elapsed days');
+    eq(r.daysInMonth, 31, 'days in month');
+    eq(r.dayAvg, 7667, 'day avg');
+    eq(r.projected, 237667, 'projected month end');
+    ok(!!r.largest, 'largest exists');
+    eq(r.largest.merchant, '통신비', 'largest merchant');
+    eq(r.largest.amount, 40000, 'largest amount');
+    eq(r.largest.date, '2027-01-15', 'largest date');
+    eq(r.fixedSpend, 40000, 'fixed spend');
+    eq(r.variableSpend, 75000, 'variable spend');
+    ok(Math.abs(r.fixedPct - (40000 / 115000 * 100)) < 0.001, 'fixed pct');
+    eq(r.fixedPlan.count, 2, 'fixed plan count');
+    eq(r.fixedPlan.total, 50000, 'fixed plan total');
+    eq(r.fixedPlan.pending, 1, 'fixed plan pending');
+    eq(r.savingsDelta, 200000, 'savings delta');
+    eq(r.savingsBalance, 700000, 'savings balance');
+  });
+  test('46 buildReport — 가맹점 TOP3·카테고리 증감 TOP3·6개월 추이', function () {
+    var r = L.buildReport('2027-01', { excludeTransfer: true, excludeBudget: true, now: new Date(2027, 0, 15) });
+    eq(r.topByAmount.length, 3, 'top amount 3');
+    eq(r.topByAmount[0].merchant, '배달의민족', 'top spender 1');
+    eq(r.topByAmount[0].amount, 50000, 'top spender amount');
+    eq(r.topByAmount[0].count, 2, 'top spender count');
+    eq(r.topByAmount[1].merchant, '통신비', 'top spender 2');
+    eq(r.topByAmount[2].merchant, '메가커피', 'top spender 3');
+    eq(r.topByCount.length, 3, 'top count 3');
+    eq(r.topByCount[0].merchant, '배달의민족', 'top frequent 1');
+    eq(r.topByCount[0].count, 2, 'frequent count');
+    eq(r.topByCount[1].merchant, '스타벅스', 'top frequent 2');
+    eq(r.topByCount[1].amount, 10000, 'frequent amount');
+    eq(r.topByCount[2].merchant, '통신비', 'top frequent 3 (1회·40,000원)');
+    eq(r.increased.length, 2, 'two increased');
+    eq(r.increased[0].category, '식비', 'increased 1');
+    eq(r.increased[0].delta, 50000, 'increased 1 delta');
+    eq(r.increased[1].category, '기타', 'increased 2');
+    eq(r.increased[1].delta, 40000, 'increased 2 delta');
+    eq(r.decreased.length, 2, 'two decreased');
+    eq(r.decreased[0].category, '편의점·마트', 'decreased 1');
+    eq(r.decreased[0].delta, -45000, 'decreased 1 delta');
+    eq(r.decreased[1].category, '의료·건강', 'decreased 2');
+    eq(r.decreased[1].delta, -30000, 'decreased 2 delta');
+    eq(r.trend.length, 6, 'six months');
+    eq(r.trend[0].ym, '2026-08', 'trend start');
+    eq(r.trend[3].ym, '2026-11', 'trend 11');
+    eq(r.trend[3].spend, 60000, 'nov spend');
+    eq(r.trend[4].spend, 100000, 'dec spend');
+    eq(r.trend[4].income, 80000, 'dec income');
+    eq(r.trend[5].ym, '2027-01', 'trend ends at selected month');
+    eq(r.trend[5].label, '1월', 'trend label');
+    eq(r.trend[5].spend, 115000, 'jan spend');
+    eq(r.trend[5].income, 100000, 'jan income');
+    eq(r.trendMax, 115000, 'trend max');
+  });
+  test('47 자동 총평(인사이트) — 예산·전월·최다 카테고리·고정비·청약 지갑', function () {
+    var r = L.buildReport('2027-01', { excludeTransfer: true, excludeBudget: true, now: new Date(2027, 0, 15) });
+    var text = r.insights.join('\n');
+    ok(text.indexOf('예산 300,000원의 38%를 썼어요. 185,000원 남았어요.') !== -1, 'budget insight: ' + text);
+    ok(text.indexOf('지난달보다 15,000원 (15%) 더 썼어요.') !== -1, 'month over month insight');
+    ok(text.indexOf('가장 많이 쓴 카테고리는 식비 · 50,000원 (43%)예요.') !== -1, 'top category insight');
+    ok(text.indexOf('고정 지출이 전체 지출의 35% (40,000원)를 차지해요.') !== -1, 'fixed ratio insight');
+    ok(text.indexOf('청약 지갑은 이 달 +200,000원 늘었어요 (현재 700,000원).') !== -1, 'savings insight');
+  });
+  test('48 토글 일관성 — 예산 제외 항목/이체 포함 시 리포트 수치도 바뀐다', function () {
+    var withBudget = L.buildReport('2027-01', { excludeTransfer: true, excludeBudget: false, now: new Date(2027, 0, 15) });
+    eq(withBudget.spend, 315000, 'excludeBudget false → includes 200,000');
+    eq(withBudget.variableSpend, 275000, 'variable includes medical');
+    eq(withBudget.fixedSpend, 40000, 'fixed same');
+    var withTransfer = L.buildReport('2027-01', { excludeTransfer: false, excludeBudget: true, now: new Date(2027, 0, 15) });
+    eq(withTransfer.spend, 145000, 'excludeTransfer false → +30,000 transfer out');
+    eq(withTransfer.fixedSpend, 40000, 'fixed unchanged');
+  });
+  test('49 과거/미래 달은 월말 예상 안내를 조정한다', function () {
+    L.setStateForTest(reportSample());
+    var past = L.buildReport('2026-12', { excludeTransfer: true, excludeBudget: true, now: new Date(2027, 0, 15) });
+    eq(past.monthState, 'past', 'past state');
+    eq(past.elapsedDays, 31, 'full month days');
+    eq(past.dayAvg, 3226, 'dec day avg');
+    eq(past.projected, 100000, 'past month projected = actual');
+    var future = L.buildReport('2027-02', { excludeTransfer: true, excludeBudget: true, now: new Date(2027, 0, 15) });
+    eq(future.monthState, 'future', 'future state');
+    eq(future.elapsedDays, 0, 'no elapsed days');
+    eq(future.dayAvg, 0, 'day avg 0');
+    eq(future.projected, null, 'no projection');
+    var htmlFuture = L.reportHtml(future);
+    ok(htmlFuture.indexOf('아직 오지 않은 달이에요') !== -1, 'future note');
+    var htmlPast = L.reportHtml(past);
+    ok(htmlPast.indexOf('이미 끝난 달 · 실제 지출') !== -1, 'past note');
+  });
+  test('50 데이터가 적거나 없어도 자연스러운 안내 문구를 보여준다', function () {
+    L.setStateForTest(null);
+    L.ui.ym = '2027-01';
+    L.ui.statsMode = 'report';
+    L.ui.statsExcludeTransfer = true;
+    L.ui.statsExcludeBudget = true;
+    var r = L.buildReport('2027-01', { excludeTransfer: true, excludeBudget: true, now: new Date(2027, 0, 15) });
+    eq(r.spend, 0, 'zero spend');
+    eq(r.prevSpend, 0, 'zero prev');
+    eq(r.dayAvg, 0, 'zero avg');
+    eq(r.projected, 0, 'zero projected');
+    eq(r.largest, null, 'no largest');
+    ok(r.insights.length >= 1 && r.insights[0].indexOf('기록이 없어요') !== -1, 'empty insight');
+    var h = L.reportHtml(r);
+    ok(h.indexOf('두 달 모두 지출 기록이 없어요') !== -1, 'empty compare message');
+    ok(h.indexOf('이 달에는 지출 기록이 없어 최대 지출을 찾을 수 없어요.') !== -1, 'empty largest message');
+    ok(h.indexOf('아직 지출한 가맹점이 없어요.') !== -1, 'empty merchant message');
+    var t = L.reportText('2027-01');
+    ok(t.indexOf('가계부 리포트') !== -1, 'text report');
+    [h, t].forEach(function (s) {
+      ok(s.indexOf('undefined') === -1, 'no undefined');
+      ok(s.indexOf('NaN') === -1, 'no NaN');
+      ok(s.indexOf('[object Object]') === -1, 'no object');
+    });
+  });
+  test('51 reportHtml · reportText · 통계 탭 리포트 세그먼트', function () {
+    L.setStateForTest(reportSample());
+    L.ui.ym = '2027-01';
+    L.ui.statsExcludeTransfer = true;
+    L.ui.statsExcludeBudget = true;
+    var r = L.buildReport('2027-01', { excludeTransfer: true, excludeBudget: true, now: new Date(2027, 0, 15) });
+    var h = L.reportHtml(r);
+    ['한눈에 리포트', '요약 복사', '전월 대비', '핵심 소비 지표', '일평균 지출', '월말 예상 지출', '최대 지출 1건', '고정 지출 vs 변동 지출', '가맹점 TOP 3', '많이 쓴 곳', '자주 간 곳', '카테고리 전월 대비 변동', '늘어난 항목 TOP 3', '줄어든 항목 TOP 3', '최근 6개월 지출·수입 추이', '배달의민족', '스타벅스', '115,000원', '100,000원', '35%'].forEach(function (needle) {
+      ok(h.indexOf(needle) !== -1, 'reportHtml missing: ' + needle);
+    });
+    ok(h.indexOf('data-action="copy-report"') !== -1, 'copy button');
+    ok(h.indexOf('trend-chart') !== -1 && h.indexOf('tbar spend') !== -1 && h.indexOf('tbar income') !== -1, 'trend bars');
+    ok(h.indexOf('undefined') === -1 && h.indexOf('NaN') === -1 && h.indexOf('[object Object]') === -1, 'clean html');
+    ok(h.indexOf('▲ 15,000원 (15.0% 증가)') !== -1, 'compare delta text');
+    var t = L.reportText('2027-01');
+    ['📊 2027년 1월 가계부 리포트', '• 지출 115,000원 (전월 대비 +15,000원, +15%)', '• 수입 100,000원 · 순지출 15,000원', '• 예산 300,000원 중 115,000원 사용 (38%)', '• 최다 카테고리: 식비 50,000원 (43%)', '• 최대 지출: 통신비 40,000원 (1월 15일 (금))', '• 고정 지출 비중: 35% (고정 40,000원 / 변동 75,000원)', '• 많이 쓴 곳: 배달의민족 50,000원, 통신비 40,000원, 메가커피 15,000원', '• 자주 간 곳: 배달의민족 2회, 스타벅스 2회, 통신비 1회', '• 늘어난 카테고리: 식비 +50,000원, 기타 +40,000원', '• 줄어든 카테고리: 편의점·마트 -45,000원, 의료·건강 -30,000원', '• 청약 지갑 현재 700,000원 (이 달 +200,000원)'].forEach(function (needle) {
+      ok(t.indexOf(needle) !== -1, 'reportText missing: ' + needle + '\n---\n' + t);
+    });
+    // 통계 탭: 카테고리 | 리포트 세그먼트
+    L.ui.statsMode = 'category';
+    L.ui.tab = 'stats';
+    var catHtml = L.statsHtml();
+    ok(catHtml.indexOf('seg-tabs') !== -1 && catHtml.indexOf('data-mode="report"') !== -1, 'segment tabs in category mode');
+    ok(catHtml.indexOf('카테고리별 지출') !== -1, 'category chart still there');
+    L.ui.statsMode = 'report';
+    var repView = L.statsHtml();
+    ok(repView.indexOf('한눈에 리포트') !== -1, 'report view rendered');
+    ok(repView.indexOf('seg-tabs') !== -1 && repView.indexOf('이체 제외') !== -1 && repView.indexOf('예산 제외 항목 빼기') !== -1, 'toggles visible in report mode');
+    ok(repView.indexOf('undefined') === -1 && repView.indexOf('NaN') === -1, 'clean stats html');
+    L.ui.statsMode = 'category';
   });
 
   console.log('\n========================================');

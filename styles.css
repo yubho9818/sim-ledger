@@ -680,6 +680,188 @@ textarea.input { resize: vertical; line-height: 1.5; min-height: 70px; }
   *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
 }
 
+/* ==================================================================
+ * v2.0 — 지갑 2개 · 고정 지출 · 리포트
+ * ================================================================== */
+
+.summary-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.summary-top .link-btn { min-height: 32px; }
+.neg { color: var(--red); }
+
+/* ---------- 총 자산 카드 ---------- */
+.asset-card { padding: 18px 18px 16px; cursor: pointer; }
+.asset-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.asset-label { font-size: 13px; font-weight: 700; color: var(--text-2); }
+.asset-total { font-size: 30px; font-weight: 800; letter-spacing: -0.03em; margin: 2px 0 12px; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.wallet-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.wallet-tile {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 11px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--fill);
+}
+.wallet-name { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: var(--text-2); min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.w-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--blue); }
+.w-dot.savings { background: var(--green); }
+.w-dot.toss { background: var(--blue); }
+.wallet-bal { font-size: 16px; font-weight: 800; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.asset-transfer-btn { width: 100%; margin-top: 10px; min-height: 42px !important; font-size: 13px !important; }
+.full-btn { width: 100%; margin-top: 8px; }
+
+/* ---------- 고정 지출 카드 ---------- */
+.fixed-card { padding: 16px 18px; cursor: pointer; }
+.fixed-total { font-size: 24px; font-weight: 800; letter-spacing: -0.03em; margin: 2px 0 4px; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.fixed-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 600; color: var(--text-3); margin-bottom: 4px; }
+.pending-pill { padding: 3px 8px; border-radius: 999px; background: rgba(245, 158, 11, 0.14); color: var(--amber); font-weight: 700; }
+.done-pill { padding: 3px 8px; border-radius: 999px; background: rgba(18, 184, 134, 0.14); color: var(--green); font-weight: 700; }
+.fixed-reflect-btn { width: 100%; margin-top: 8px; }
+.fixed-empty { margin: 4px 0 0; font-size: 13px; color: var(--text-2); line-height: 1.5; }
+.fixed-all-done { margin-top: 8px; font-size: 12px; font-weight: 600; color: var(--green); }
+
+/* ---------- 빠른 입력 지갑 선택 ---------- */
+.quick-wallet-row { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+.qw-label { font-size: 12px; font-weight: 600; color: var(--text-3); margin-right: 2px; flex: none; }
+.qw-chip { flex: none; }
+
+/* ---------- 세그먼트 탭 (통계: 카테고리 | 리포트) ---------- */
+.seg-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; background: var(--fill); border-radius: var(--radius-sm); padding: 4px; margin-bottom: 12px; }
+.seg-tab {
+  min-height: 42px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 14px;
+  font-weight: 700;
+}
+.seg-tab.on { background: var(--card); color: var(--text); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12); }
+.filter-card { padding: 14px 16px 12px; }
+.filter-card .chip-row { margin-bottom: 8px; }
+.filter-note { margin: 0; }
+
+/* ---------- 리포트 ---------- */
+.report-card { padding: 18px; }
+.card-title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.card-title-row .card-title { margin: 0; }
+.card-title-row .btn.small { min-height: 38px; padding: 0 12px; font-size: 13px; }
+.insight-card { background: linear-gradient(160deg, var(--blue-weak), var(--card) 72%); }
+.insight-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.insight-list li { position: relative; padding-left: 14px; font-size: 14px; font-weight: 600; line-height: 1.5; color: var(--text); }
+.insight-list li::before { content: ""; position: absolute; left: 2px; top: 8px; width: 5px; height: 5px; border-radius: 50%; background: var(--blue); }
+.insight-foot { margin: 12px 0 0; font-size: 11px; color: var(--text-3); }
+
+.compare-row { display: flex; align-items: stretch; gap: 8px; }
+.compare-col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 12px; border-radius: var(--radius-sm); background: var(--fill); }
+.compare-col.cur { background: var(--blue-weak); }
+.compare-col span { font-size: 11px; font-weight: 700; color: var(--text-3); }
+.compare-col.cur span { color: var(--blue-dark); }
+.compare-col b { font-size: 17px; font-weight: 800; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.compare-arrow { align-self: center; font-size: 18px; color: var(--text-3); flex: none; }
+.compare-delta { margin-top: 10px; font-size: 13px; font-weight: 700; padding: 8px 12px; border-radius: 10px; background: var(--fill); color: var(--text-2); }
+.compare-delta.up { background: rgba(240, 68, 82, 0.1); color: var(--red); }
+.compare-delta.down { background: rgba(18, 184, 134, 0.12); color: var(--green); }
+.compare-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; border-top: 1px solid var(--line); padding-top: 10px; }
+.compare-grid > div { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.compare-grid span { font-size: 12px; color: var(--text-3); font-weight: 600; }
+.compare-grid b { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.compare-grid small { font-size: 11px; color: var(--text-3); }
+
+.metric-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.metric { display: flex; flex-direction: column; gap: 2px; padding: 12px; border-radius: var(--radius-sm); background: var(--fill); min-width: 0; }
+.metric span { font-size: 12px; font-weight: 600; color: var(--text-3); }
+.metric b { font-size: 17px; font-weight: 800; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.metric small { font-size: 11px; color: var(--text-3); line-height: 1.35; }
+.largest-box { margin-top: 10px; padding: 12px; border-radius: var(--radius-sm); background: var(--fill); display: grid; grid-template-columns: 1fr auto; grid-template-areas: "label label" "name amt" "sub sub"; gap: 2px 8px; align-items: baseline; }
+.largest-box.empty-box { display: block; }
+.largest-label { grid-area: label; font-size: 11px; font-weight: 700; color: var(--text-3); }
+.largest-name { grid-area: name; font-size: 14px; font-weight: 700; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.largest-amt { grid-area: amt; font-size: 16px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.largest-sub { grid-area: sub; font-size: 12px; color: var(--text-3); }
+.ratio-block { margin-top: 14px; }
+.ratio-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 600; color: var(--text-2); }
+.ratio-head b { font-size: 15px; font-weight: 800; color: var(--text); white-space: nowrap; }
+.ratio-head small { font-size: 11px; font-weight: 600; color: var(--text-3); }
+.ratio-bar { display: flex; height: 12px; border-radius: 999px; background: var(--fill-strong); overflow: hidden; margin: 8px 0 6px; }
+.ratio-bar.empty { opacity: 0.6; }
+.ratio-fixed { display: block; height: 100%; background: var(--blue); }
+.ratio-var { display: block; height: 100%; background: var(--fill-strong); border-radius: 0 999px 999px 0; opacity: 0.9; }
+.ratio-bar.empty .ratio-fixed, .ratio-bar.empty .ratio-var { display: none; }
+.ratio-legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; font-weight: 600; color: var(--text-2); }
+.ratio-legend .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; }
+.ratio-legend .dot.fixed { background: var(--blue); }
+.ratio-legend .dot.var { background: var(--text-3); }
+.ratio-hint { margin: 8px 0 0; }
+
+.top-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.top-col { min-width: 0; }
+.top-col h3, .delta-group h3 { margin: 0 0 6px; font-size: 12px; font-weight: 700; color: var(--text-3); }
+.top-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.top-list li { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.top-rank { width: 20px; height: 20px; border-radius: 50%; background: var(--blue-weak); color: var(--blue-dark); font-size: 11px; font-weight: 800; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.top-main { display: flex; flex-direction: column; min-width: 0; }
+.top-main b { font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.top-main small { font-size: 11px; color: var(--text-3); white-space: nowrap; }
+.delta-group + .delta-group { margin-top: 14px; }
+.delta-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.delta-list li { display: grid; grid-template-columns: 1fr auto; gap: 1px 8px; padding: 9px 12px; border-radius: 12px; background: var(--fill); }
+.delta-cat { font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.delta-amt { font-size: 13px; font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.delta-amt.up { color: var(--red); }
+.delta-amt.down { color: var(--green); }
+.delta-sub { grid-column: 1 / -1; font-size: 11px; color: var(--text-3); }
+.delta-empty { margin: 0 0 2px; }
+
+.trend-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 11px; font-weight: 600; color: var(--text-2); margin-bottom: 10px; }
+.trend-legend .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; }
+.trend-legend .dot.spend { background: var(--blue); }
+.trend-legend .dot.income { background: var(--green); }
+.trend-legend .muted { font-weight: 500; color: var(--text-3); margin-left: auto; }
+.trend-chart { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; align-items: end; }
+.trend-col { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; }
+.trend-val { font-size: 9.5px; font-weight: 700; color: var(--text-3); white-space: nowrap; font-variant-numeric: tabular-nums; letter-spacing: -0.03em; }
+.trend-bars { height: 88px; width: 100%; display: flex; align-items: flex-end; justify-content: center; gap: 3px; padding: 0 4px; }
+.tbar { display: block; width: 11px; max-width: 42%; border-radius: 4px 4px 2px 2px; min-height: 2px; }
+.tbar.spend { background: var(--blue); }
+.tbar.income { background: var(--green); opacity: 0.85; }
+.trend-col.cur .trend-val { color: var(--blue-dark); }
+.trend-col.cur .tbar.spend { background: var(--blue-dark); }
+.trend-label { font-size: 11px; font-weight: 700; color: var(--text-3); }
+.trend-col.cur .trend-label { color: var(--blue-dark); }
+
+/* ---------- 설정: 지갑·고정 지출 ---------- */
+.wallet-edit-row { padding: 12px; border-radius: var(--radius-sm); background: var(--fill); margin-bottom: 10px; }
+.wallet-edit-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.wallet-edit-head .wallet-name { font-size: 14px; color: var(--text); }
+.wallet-cur { font-size: 12px; font-weight: 600; color: var(--text-3); white-space: nowrap; }
+.wallet-cur b { font-size: 14px; font-weight: 800; color: var(--text); margin-left: 2px; }
+.wallet-cur b.neg { color: var(--red); }
+.wallet-edit-row .field { margin-bottom: 0; }
+.wallet-edit-row .input { background: var(--card); }
+.wallet-num { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
+.fixed-list { list-style: none; margin: 0 0 10px; padding: 0; }
+.fixed-list li + li { border-top: 1px solid var(--line); }
+.fixed-row { width: 100%; display: flex; align-items: center; gap: 10px; padding: 10px 0; border: 0; background: transparent; text-align: left; min-height: 58px; }
+.fixed-row:active { opacity: 0.7; }
+.fixed-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.fixed-name { font-size: 15px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fixed-sub { font-size: 12px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fixed-amt { flex: none; display: flex; flex-direction: column; align-items: flex-end; font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.fixed-done { font-size: 10px; font-weight: 700; color: var(--green); }
+.fixed-sum { display: flex; align-items: baseline; justify-content: space-between; padding-top: 8px; border-top: 1px solid var(--line); font-size: 13px; font-weight: 600; color: var(--text-2); }
+.fixed-sum b { font-size: 16px; font-weight: 800; color: var(--text); }
+
+/* ---------- 모달: 지갑 선택 · 지갑 이동 ---------- */
+.wallet-seg { grid-template-columns: repeat(2, 1fr); margin-bottom: 0; }
+.transfer-route { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
+.route-box { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 11px 12px; border-radius: var(--radius-sm); background: var(--fill); }
+.route-box b { display: inline-flex; align-items: center; gap: 6px; font-size: 15px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.route-box .field-label { margin: 0; }
+.swap-btn { background: var(--fill); font-size: 19px; }
+.swap-btn:active { background: var(--fill-strong); }
+
 /* 아주 작은 화면 보정 */
 @media (max-width: 350px) {
   .view-pad { padding-left: 12px; padding-right: 12px; }

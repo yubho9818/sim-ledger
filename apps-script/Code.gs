@@ -11,7 +11,7 @@
  */
 
 /*!
- * 심동섭 가계부 — 토스(Toss) 알림 전용 파서 v1.0.0
+ * 심동섭 가계부 — 토스(Toss) 알림 전용 파서 v2.0.0
  * ------------------------------------------------------------
  * · 브라우저(index.html)와 Google Apps Script(apps-script/Code.gs)에서 그대로 쓰는 순수 JS
  * · 외부 라이브러리 없음 · DOM 의존 없음
@@ -29,7 +29,7 @@
 (function (root) {
   'use strict';
 
-  const VERSION = '1.0.0';
+  const VERSION = '2.0.0';
 
   /* ------------------------------------------------------------------
    * 1. 카테고리 · 거래 유형 정의
@@ -533,16 +533,22 @@
 
 
 /* ==================================================================
- * 심동섭 가계부 — Google Apps Script 서버 파트
+ * 심동섭 가계부 — Google Apps Script 서버 파트 (v2.0)
  * ------------------------------------------------------------------
  * · 위쪽의 TossParser(parser.js와 동일)를 그대로 사용합니다.
  * · 이 파일 하나만 Apps Script 편집기에 붙여넣고 저장하면 끝!
  * · 시트 이름: Transactions
- * · 열: id, date, time, type, amount, merchant, category, memo, raw, createdAt, excludeBudget
+ * · 열: id, date, time, type, amount, merchant, category, memo, raw, createdAt, excludeBudget, wallet
+ * · 설정 시트: Meta (key, value, updatedAt) — 지갑 이름·기준 잔액과 고정 지출 목록을 JSON으로 보관
+ *   - 기존 11열 시트는 자동으로 12열 wallet을 추가하고 비어 있는 칸을 'toss'로 채웁니다.
  * ================================================================== */
 
 const SHEET_NAME = 'Transactions';
-const HEADERS = ['id', 'date', 'time', 'type', 'amount', 'merchant', 'category', 'memo', 'raw', 'createdAt', 'excludeBudget'];
+const HEADERS = ['id', 'date', 'time', 'type', 'amount', 'merchant', 'category', 'memo', 'raw', 'createdAt', 'excludeBudget', 'wallet'];
+const WALLET_IDS = ['toss', 'savings'];
+const WALLET_DEFAULT_NAMES = { toss: '토스', savings: '청약' };
+const META_SHEET_NAME = 'Meta';
+const META_HEADERS = ['key', 'value', 'updatedAt'];
 // 보안 토큰을 직접 정하고 싶으면 아래 따옴표 안에 문자열을 넣으세요. (예: 'my-secret-1234')
 // 비워 두면 setupSheet()를 실행했을 때 자동으로 만들어지는 토큰을 사용합니다.
 const SECURITY_TOKEN = '';
@@ -558,7 +564,8 @@ const APP_NAME = '심동섭 가계부';
 /**
  * GET 요청
  *   ?action=ping&token=...                 → 연결 테스트
- *   ?action=list&month=2027-01&token=...   → 내역 조회 (month 생략 시 전체)
+ *   ?action=list&month=2027-01&token=...   → 내역 조회 (month 생략 시 전체) + meta(지갑·고정 지출)
+ *   ?action=meta&token=...                 → 지갑 이름·기준 잔액 · 고정 지출 설정만 조회
  */
 function doGet(e) {
   try {
@@ -570,14 +577,19 @@ function doGet(e) {
     if (action === 'ping') {
       return jsonOut_({
         ok: true, pong: true, app: APP_NAME, version: TossParser.VERSION,
-        serverTime: nowIso_(), sheet: SHEET_NAME
+        serverTime: nowIso_(), sheet: SHEET_NAME, schema: HEADERS.length,
+        features: ['wallet', 'meta', 'fixedExpenses']
       });
     }
     if (action === 'list') {
       return jsonOut_({
         ok: true, app: APP_NAME, serverTime: nowIso_(),
-        transactions: listTransactions_(params.month || '')
+        transactions: listTransactions_(params.month || ''),
+        meta: readMeta_()
       });
+    }
+    if (action === 'meta' || action === 'getmeta') {
+      return jsonOut_({ ok: true, app: APP_NAME, serverTime: nowIso_(), meta: readMeta_() });
     }
     return jsonOut_({ ok: false, error: 'unknown_action', message: '알 수 없는 요청이에요: ' + action });
   } catch (err) {
@@ -590,11 +602,13 @@ function doGet(e) {
  *   JSON 본문: { token, action, text, title, date, time, item, id, month }
  *   action 생략 시: item 이 있으면 add, text 가 있으면 notify
  *
- *   action = 'notify' : text(토스 알림 문구)를 파싱해 시트에 기록 (중복 2분 무시)
+ *   action = 'notify' : text(토스 알림 문구)를 파싱해 시트에 기록 (중복 2분 무시, 지갑은 기본 'toss')
  *   action = 'add'    : item(앱에서 만든 내역)을 그대로 기록 (id 중복이면 건너뜀)
  *   action = 'update' : item.id 행을 수정
  *   action = 'delete' : id 행을 삭제
- *   action = 'list'   : doGet list 와 동일
+ *   action = 'list'   : doGet list 와 동일 (내역 + meta)
+ *   action = 'meta'   : 지갑·고정 지출 설정 조회
+ *   action = 'saveMeta' : 앱의 지갑 이름·기준 잔액·고정 지출 목록을 Meta 시트에 저장
  *   action = 'ping'   : 연결 테스트
  */
 function doPost(e) {
@@ -618,8 +632,13 @@ function doPost(e) {
     if (action === 'ping') {
       return jsonOut_({
         ok: true, pong: true, app: APP_NAME, version: TossParser.VERSION,
-        serverTime: nowIso_(), sheet: SHEET_NAME
+        serverTime: nowIso_(), sheet: SHEET_NAME, schema: HEADERS.length,
+        features: ['wallet', 'meta', 'fixedExpenses']
       });
+    }
+
+    if (action === 'meta' || action === 'getmeta') {
+      return jsonOut_({ ok: true, app: APP_NAME, serverTime: nowIso_(), meta: readMeta_() });
     }
 
     lock.waitLock(15000);
@@ -629,9 +648,11 @@ function doPost(e) {
     if (action === 'list') {
       return jsonOut_({
         ok: true, app: APP_NAME, serverTime: nowIso_(),
-        transactions: listTransactions_(payload.month || '')
+        transactions: listTransactions_(payload.month || ''),
+        meta: readMeta_()
       });
     }
+    if (action === 'savemeta') return jsonOut_(handleSaveMeta_(payload));
     if (action === 'notify') return jsonOut_(handleNotify_(payload));
     if (action === 'add') return jsonOut_(handleAdd_(payload));
     if (action === 'update') return jsonOut_(handleUpdate_(payload));
@@ -647,7 +668,7 @@ function doPost(e) {
 /**
  * 첫 설정용 헬퍼.
  * Apps Script 편집기에서 이 함수를 한 번 실행하면
- *  1) Transactions 시트와 헤더(11개 열)가 자동으로 만들어지고
+ *  1) Transactions 시트와 헤더(12개 열, wallet 포함) · Meta 시트가 자동으로 만들어지고
  *  2) 보안 토큰이 생성되어 [실행 로그]에 표시됩니다.
  * 실행 로그(Ctrl+Enter)에서 "심동섭 가계부 보안 토큰: ..." 줄을 복사해
  * 앱 설정과 단축어 JSON의 token 값에 넣어 주세요.
@@ -659,6 +680,7 @@ function setupSheet() {
 
   const sh = getSheet_();
   ensureSheet_();
+  ensureMetaSheet_();
   try { sh.getRange('B:C').setNumberFormat('@'); } catch (ignore) {}
 
   let token = '';
@@ -730,7 +752,8 @@ function handleNotify_(payload) {
       memo: parsed.memo || '',
       raw: parsed.raw || line,
       createdAt: nowMs,
-      excludeBudget: false
+      excludeBudget: false,
+      wallet: normalizeWallet_(payload.wallet)
     };
     appendRow_(item);
     rows.push(item);
@@ -984,7 +1007,8 @@ function normalizeItem_(raw) {
       memo: String(src.memo || '').trim().slice(0, 200),
       raw: String(src.raw || '').slice(0, 500),
       createdAt: createdAt,
-      excludeBudget: src.excludeBudget === true || String(src.excludeBudget).toUpperCase() === 'TRUE'
+      excludeBudget: src.excludeBudget === true || String(src.excludeBudget).toUpperCase() === 'TRUE',
+      wallet: normalizeWallet_(src.wallet)
     }
   };
 }
@@ -1005,7 +1029,7 @@ function getSheet_() {
   return sh;
 }
 
-// 첫 행에 헤더(id, date, ...)가 없으면 자동으로 만든다.
+// 첫 행에 헤더(id, date, ...)가 없으면 자동으로 만든다. v1.0(11열) 시트는 wallet 열을 추가해 마이그레이션한다.
 function ensureSheet_() {
   const sh = getSheet_();
   if (sh.getLastRow() === 0) {
@@ -1021,11 +1045,30 @@ function ensureSheet_() {
   const headerRow = sh.getRange(1, 1, 1, width).getValues()[0];
   // 첫 칸이 'id'인 경우에만 헤더 줄로 인정한다. (데이터 첫 줄을 덮어쓰지 않기 위함)
   if (String(headerRow[0] || '').trim() === 'id') {
+    const hadWalletHeader = !!String(headerRow[HEADERS.length - 1] || '').trim();
     for (let i = 0; i < HEADERS.length; i++) {
       if (!String(headerRow[i] || '').trim()) sh.getRange(1, i + 1).setValue(HEADERS[i]);
     }
+    // v1.0(11열) 시트 자동 마이그레이션: 기존 행의 비어 있는 wallet 칸을 'toss'로 채운다.
+    if (!hadWalletHeader) backfillWalletColumn_(sh);
   }
   return sh;
+}
+
+function backfillWalletColumn_(sh) {
+  const lastRow = sh.getLastRow();
+  if (lastRow < 2) return;
+  try {
+    const range = sh.getRange(2, 1, lastRow - 1, HEADERS.length);
+    const rows = range.getValues();
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i] || [];
+      if (!r[0] && !r[3] && !r[4]) continue; // 빈 줄은 그대로 둔다
+      const cur = String(r[HEADERS.length - 1] || '').trim();
+      rows[i][HEADERS.length - 1] = normalizeWallet_(cur);
+    }
+    range.setValues(rows);
+  } catch (ignore) {}
 }
 
 function rowToItem_(row, rowIndex) {
@@ -1041,6 +1084,7 @@ function rowToItem_(row, rowIndex) {
     raw: String(row[8] || ''),
     createdAt: parseCreatedAt_(row[9]),
     excludeBudget: row[10] === true || String(row[10]).toUpperCase() === 'TRUE',
+    wallet: normalizeWallet_(row[11]),
     _rowIndex: rowIndex
   };
 }
@@ -1064,7 +1108,8 @@ function publicItem_(item) {
   return {
     id: item.id, date: item.date, time: item.time, type: item.type, amount: item.amount,
     merchant: item.merchant, category: item.category, memo: item.memo, raw: item.raw,
-    createdAt: item.createdAt, excludeBudget: !!item.excludeBudget
+    createdAt: item.createdAt, excludeBudget: !!item.excludeBudget,
+    wallet: normalizeWallet_(item.wallet)
   };
 }
 
@@ -1084,22 +1129,22 @@ function listTransactions_(month) {
   return out;
 }
 
-function appendRow_(item) {
-  const sh = ensureSheet_();
-  sh.appendRow([
+function itemRow_(item) {
+  return [
     item.id, item.date, item.time || '', item.type, item.amount, item.merchant || '',
     item.category || '', item.memo || '', item.raw || '', item.createdAt || Date.now(),
-    item.excludeBudget === true
-  ]);
+    item.excludeBudget === true, normalizeWallet_(item.wallet)
+  ];
+}
+
+function appendRow_(item) {
+  const sh = ensureSheet_();
+  sh.appendRow(itemRow_(item));
 }
 
 function writeRow_(rowIndex, item) {
   const sh = getSheet_();
-  sh.getRange(rowIndex, 1, 1, HEADERS.length).setValues([[
-    item.id, item.date, item.time || '', item.type, item.amount, item.merchant || '',
-    item.category || '', item.memo || '', item.raw || '', item.createdAt || Date.now(),
-    item.excludeBudget === true
-  ]]);
+  sh.getRange(rowIndex, 1, 1, HEADERS.length).setValues([itemRow_(item)]);
 }
 
 function findRowById_(id) {
@@ -1109,3 +1154,150 @@ function findRowById_(id) {
   }
   return null;
 }
+
+/* ------------------------------------------------------------------
+ * 6. 지갑·고정 지출 설정(Meta 시트)
+ * ------------------------------------------------------------------ */
+
+function normalizeWallet_(v) {
+  return String(v == null ? '' : v).trim().toLowerCase() === 'savings' ? 'savings' : 'toss';
+}
+
+function toWonInt_(v) {
+  const n = Number(String(v == null ? '' : v).replace(/[^\d.\-]/g, ''));
+  return isFinite(n) ? Math.round(n) : 0;
+}
+
+function normalizeMetaWallets_(raw) {
+  const src = (raw && typeof raw === 'object') ? raw : {};
+  const out = {};
+  WALLET_IDS.forEach(function (id) {
+    const w = (src[id] && typeof src[id] === 'object') ? src[id] : {};
+    let name = String(w.name == null ? '' : w.name).trim().slice(0, 20);
+    if (!name) name = WALLET_DEFAULT_NAMES[id];
+    let init = toWonInt_(w.initialBalance);
+    if (Math.abs(init) > 1000000000000) init = 0;
+    out[id] = { name: name, initialBalance: init };
+  });
+  return out;
+}
+
+function normalizeMetaFixed_(list) {
+  const arr = Array.isArray(list) ? list : [];
+  const out = [];
+  arr.slice(0, 80).forEach(function (raw) {
+    if (!raw || typeof raw !== 'object') return;
+    const name = String(raw.name == null ? '' : raw.name).trim().slice(0, 30);
+    const amount = Math.abs(toWonInt_(raw.amount));
+    if (!name || amount <= 0) return;
+    let day = Math.round(Number(raw.day) || 0);
+    if (day < 1) day = 1;
+    if (day > 31) day = 31;
+    let category = String(raw.category || '').trim();
+    if (!TossParser.CATEGORY_META[category]) category = '기타';
+    out.push({
+      id: String(raw.id || ('fx_' + Date.now().toString(36) + '_' + out.length)).slice(0, 60),
+      name: name,
+      amount: amount,
+      day: day,
+      category: category,
+      wallet: normalizeWallet_(raw.wallet),
+      memo: String(raw.memo == null ? '' : raw.memo).trim().slice(0, 100),
+      createdAt: parseCreatedAt_(raw.createdAt) || Date.now()
+    });
+  });
+  return out;
+}
+
+function normalizeMeta_(raw) {
+  const src = (raw && typeof raw === 'object') ? raw : {};
+  return {
+    wallets: normalizeMetaWallets_(src.wallets),
+    fixedExpenses: normalizeMetaFixed_(src.fixedExpenses),
+    updatedAt: Math.max(0, Number(src.updatedAt) || 0)
+  };
+}
+
+function getMetaSheet_(create) {
+  const ss = getSpreadsheet_();
+  if (!ss) throw new Error('스프레드시트에 연결할 수 없어요.');
+  let sh = ss.getSheetByName(META_SHEET_NAME);
+  if (!sh && create) sh = ss.insertSheet(META_SHEET_NAME);
+  return sh;
+}
+
+function ensureMetaSheet_() {
+  let sh = getMetaSheet_(false);
+  if (!sh) sh = getMetaSheet_(true);
+  if (sh.getLastRow() === 0) {
+    sh.getRange(1, 1, 1, META_HEADERS.length).setValues([META_HEADERS]);
+    try {
+      sh.getRange(1, 1, 1, META_HEADERS.length).setFontWeight('bold').setBackground('#E8F3FF');
+      sh.setFrozenRows(1);
+    } catch (ignore) {}
+  }
+  return sh;
+}
+
+function readMeta_() {
+  const sh = getMetaSheet_(false);
+  const empty = { wallets: normalizeMetaWallets_(null), fixedExpenses: [], updatedAt: 0 };
+  if (!sh) return empty;
+  const lastRow = sh.getLastRow();
+  if (lastRow < 2) return empty;
+  let values = [];
+  try { values = sh.getRange(2, 1, lastRow - 1, META_HEADERS.length).getValues(); } catch (ignore) { return empty; }
+  let walletsRaw = null;
+  let fixedRaw = null;
+  let updatedAt = 0;
+  for (let i = 0; i < values.length; i++) {
+    const row = values[i] || [];
+    const key = String(row[0] || '').trim();
+    if (!key) continue;
+    let val = row[1];
+    if (typeof val === 'string') {
+      try { val = JSON.parse(val); } catch (ignore) { val = null; }
+    }
+    const at = parseCreatedAt_(row[2]);
+    if (at > updatedAt) updatedAt = at;
+    if (key === 'wallets') walletsRaw = val;
+    else if (key === 'fixedExpenses') fixedRaw = val;
+  }
+  return {
+    wallets: normalizeMetaWallets_(walletsRaw),
+    fixedExpenses: normalizeMetaFixed_(fixedRaw),
+    updatedAt: updatedAt
+  };
+}
+
+function writeMeta_(rawMeta) {
+  const meta = normalizeMeta_(rawMeta);
+  const updatedAt = meta.updatedAt || Date.now();
+  meta.updatedAt = updatedAt;
+  const sh = ensureMetaSheet_();
+  const existing = {};
+  const lastRow = sh.getLastRow();
+  if (lastRow >= 2) {
+    const keys = sh.getRange(2, 1, lastRow - 1, 1).getValues();
+    for (let i = 0; i < keys.length; i++) {
+      const k = String((keys[i] || [])[0] || '').trim();
+      if (k) existing[k] = i + 2;
+    }
+  }
+  const rows = [
+    ['wallets', JSON.stringify(meta.wallets), updatedAt],
+    ['fixedExpenses', JSON.stringify(meta.fixedExpenses), updatedAt]
+  ];
+  rows.forEach(function (r) {
+    if (existing[r[0]]) sh.getRange(existing[r[0]], 1, 1, META_HEADERS.length).setValues([r]);
+    else sh.appendRow(r);
+  });
+  return meta;
+}
+
+function handleSaveMeta_(payload) {
+  const src = (payload && payload.meta && typeof payload.meta === 'object') ? payload.meta : payload;
+  const meta = writeMeta_(src);
+  return { ok: true, app: APP_NAME, meta: meta, message: '지갑·고정 지출 설정을 저장했어요.' };
+}
+
