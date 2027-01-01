@@ -19,7 +19,7 @@
   const HAS_DOM = (typeof document !== 'undefined' && document !== null && typeof window !== 'undefined');
 
   const APP_NAME = '심동섭 가계부';
-  const APP_VERSION = '1.0.0';
+  const APP_VERSION = '1.0.1';
   const STORAGE_KEY = 'sim-ledger-v1';
   const DEDUPE_WINDOW_MS = 2 * 60 * 1000;
 
@@ -348,8 +348,11 @@
 
   async function apiGet(params) {
     const url = String(state.settings.webhookUrl || '').trim();
-    const query = Object.keys(params).map(function (k) {
-      return encodeURIComponent(k) + '=' + encodeURIComponent(params[k] == null ? '' : params[k]);
+    const token = String(state.settings.token || '').trim();
+    const queryParams = Object.assign({}, params || {});
+    if (!Object.prototype.hasOwnProperty.call(queryParams, 'token')) queryParams.token = token;
+    const query = Object.keys(queryParams).map(function (k) {
+      return encodeURIComponent(k) + '=' + encodeURIComponent(queryParams[k] == null ? '' : queryParams[k]);
     }).join('&');
     const data = await apiFetch(url + (url.indexOf('?') >= 0 ? '&' : '?') + query, { method: 'GET' });
     if (!data || data.ok !== true) throw serverError(data);
@@ -358,7 +361,7 @@
 
   async function apiPost(payload) {
     const url = String(state.settings.webhookUrl || '').trim();
-    const body = Object.assign({ token: state.settings.token || '' }, payload || {});
+    const body = Object.assign({ token: String(state.settings.token || '').trim() }, payload || {});
     // Content-Type 헤더를 붙이지 않아 '단순 요청'으로 나가고, Apps Script에서 CORS 사전 요청 없이 받는다.
     const data = await apiFetch(url, { method: 'POST', body: JSON.stringify(body) });
     if (!data || data.ok !== true) throw serverError(data);
