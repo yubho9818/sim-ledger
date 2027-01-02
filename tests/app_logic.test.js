@@ -833,6 +833,232 @@
     L.ui.statsMode = 'category';
   });
 
+  console.log('\n[12] 저축·헌금 카테고리 · 청약 자동 저축 (v2.0.1)');
+  function savingsSample() {
+    return {
+      settings: { webhookUrl: '', token: '', budget: 0 },
+      wallets: { toss: { name: '토스', initialBalance: 1000000 }, savings: { name: '청약', initialBalance: 500000 } },
+      transactions: []
+    };
+  }
+  test('52 카테고리 목록·수정 모달·고정 지출 모달에 저축·헌금이 들어간다', function () {
+    L.setStateForTest(null);
+    ok(TossParser.CATEGORIES.some(function (c) { return c.id === '저축' && c.emoji === '🏦' && c.color === '#0EA5E9'; }), 'savings meta');
+    ok(TossParser.CATEGORIES.some(function (c) { return c.id === '헌금' && c.emoji === '⛪' && c.color === '#D97706'; }), 'offering meta');
+    eq(TossParser.CATEGORIES.length, 12, '12 categories');
+    L.openEditModal(null, { date: '2027-01-10' });
+    var eh = L.editSheetHtml();
+    ok(eh.indexOf('value="저축"') !== -1 && eh.indexOf('value="헌금"') !== -1, 'edit modal has options');
+    L.closeSheet();
+    L.openFixedModal(null);
+    var fh = L.fixedModalHtml();
+    ok(fh.indexOf('value="저축"') !== -1 && fh.indexOf('value="헌금"') !== -1, 'fixed modal has options');
+    L.closeSheet();
+  });
+  test('53 직접 입력 — 저축·헌금 저장, 이체 유형도 헌금·저축 카테고리 유지', function () {
+    L.setStateForTest({ settings: { webhookUrl: '', token: '', budget: 0 } });
+    L.openEditModal(null, { date: '2027-01-10' });
+    var d = L.ui.modal.draft;
+    d.type = 'expense'; d.amount = '10000'; d.merchant = '주일헌금'; d.category = '헌금'; d.wallet = 'toss'; d.date = '2027-01-10'; d.time = '09:00';
+    L.saveEditFromForm();
+    var st = L.getState();
+    eq(st.transactions.length, 1, 'offering saved');
+    eq(st.transactions[0].category, '헌금', 'offering category');
+    eq(st.transactions[0].type, 'expense', 'offering type');
+    L.openEditModal(null, { date: '2027-01-11' });
+    d = L.ui.modal.draft;
+    d.type = 'transfer_out'; d.amount = '30000'; d.merchant = '김목사'; d.category = '헌금'; d.wallet = 'toss'; d.date = '2027-01-11'; d.time = '10:00';
+    L.saveEditFromForm();
+    st = L.getState();
+    eq(st.transactions.length, 2, 'transfer offering saved');
+    eq(st.transactions[1].type, 'transfer_out', 'transfer type kept');
+    eq(st.transactions[1].category, '헌금', 'transfer keeps 헌금');
+    L.openEditModal(null, { date: '2027-01-11' });
+    d = L.ui.modal.draft;
+    d.type = 'transfer_out'; d.amount = '5000'; d.merchant = '친구'; d.category = '식비'; d.wallet = 'toss'; d.date = '2027-01-11'; d.time = '11:00';
+    L.saveEditFromForm();
+    eq(L.getState().transactions[2].category, '이체', 'normal transfer still forced 이체');
+  });
+  test('54 알림 붙여넣기 — 청약 출금은 토스−X / 청약+X 짝 2건, 총자산 유지·중복 방지', function () {
+    L.setStateForTest(savingsSample());
+    var before = L.walletBalances();
+    eq(before.total, 1500000, 'initial total');
+    L.ui.pasteText = '[주택청약] 100,000원 출금\n청약저축 자동이체 20,000원';
+    L.ui.sheet = 'paste';
+    L.addPasted();
+    var st = L.getState();
+    eq(st.transactions.length, 4, 'two pairs = 4 rows');
+    var outs = st.transactions.filter(function (t) { return t.type === 'transfer_out'; });
+    var ins = st.transactions.filter(function (t) { return t.type === 'transfer_in'; });
+    eq(outs.length, 2, '2 out legs');
+    eq(ins.length, 2, '2 in legs');
+    outs.forEach(function (o) {
+      eq(o.wallet, 'toss', 'out wallet toss');
+      eq(o.category, '저축', 'out category 저축');
+      ok(/^지갑 이동/.test(o.raw), 'out raw marker');
+    });
+    ins.forEach(function (i) {
+      eq(i.wallet, 'savings', 'in wallet savings');
+      eq(i.category, '저축', 'in category 저축');
+      eq(i.excludeBudget, true, 'in excludeBudget');
+      ok(!!L.findTransferPair(i), 'pair found from in leg');
+    });
+    var after = L.walletBalances();
+    eq(after.toss, 880000, 'toss -120,000');
+    eq(after.savings, 620000, 'savings +120,000');
+    eq(after.total, before.total, 'total assets unchanged');
+    // 같은 알림 반복 붙여넣기 → 2분 중복으로 건너뜀
+    L.ui.pasteText = '[주택청약] 100,000원 출금\n청약저축 자동이체 20,000원';
+    L.ui.sheet = 'paste';
+    L.addPasted();
+    eq(L.getState().transactions.length, 4, 'repeat paste skipped');
+    var br = L.categoryBreakdown(L.getState().transactions, { excludeTransfer: true, excludeBudget: true });
+    eq(br.total, 120000, '저축 counted once');
+    eq(br.items.length, 1, 'one category');
+    eq(br.items[0].category, '저축', '저축 chart category');
+    eq(br.items[0].amount, 120000, '저축 chart amount');
+  });
+  test('55 청약 이동 건 삭제 — 토스 출금 + 청약 입금 짝이 함께 지워지고 잔액 복구', function () {
+    L.setStateForTest(savingsSample());
+    L.ui.pasteText = '[주택청약] 100,000원 출금';
+    L.ui.sheet = 'paste';
+    L.addPasted();
+    eq(L.getState().transactions.length, 2, 'pair created');
+    var before = L.walletBalances();
+    eq(before.toss, 900000, 'toss -100,000');
+    eq(before.savings, 600000, 'savings +100,000');
+    var out = L.getState().transactions.filter(function (t) { return t.type === 'transfer_out'; })[0];
+    L.openEditModal(out.id);
+    var eh = L.editSheetHtml();
+    ok(eh.indexOf('짝과 함께') !== -1, 'pair hint shown');
+    L.doDelete();
+    eq(L.getState().transactions.length, 0, 'both deleted');
+    var after = L.walletBalances();
+    eq(after.toss, 1000000, 'toss restored');
+    eq(after.savings, 500000, 'savings restored');
+    eq(after.total, 1500000, 'total restored');
+  });
+  test('56 청약 취소·입금 문구와 청약 지갑 출금은 자동 짝을 만들지 않는다', function () {
+    L.setStateForTest(savingsSample());
+    L.ui.pasteText = '청약 5,000원 결제 취소\n청약저축 30,000원 입금';
+    L.ui.sheet = 'paste';
+    L.addPasted();
+    var st = L.getState();
+    eq(st.transactions.length, 2, 'two single rows');
+    eq(st.transactions.filter(function (t) { return t.type === 'transfer_out' || t.type === 'transfer_in'; }).length, 0, 'no pair');
+    eq(st.transactions[0].type, 'refund', 'refund type kept');
+    eq(st.transactions[1].type, 'income', 'income type kept');
+    eq(st.transactions[1].category, '저축', 'income text 청약 → 저축');
+    var parsed = TossParser.parseNotification('청약 40,000원');
+    L.addTransaction(parsed, { source: 'quick', wallet: 'savings' });
+    st = L.getState();
+    eq(st.transactions.length, 3, 'savings-wallet expense is single');
+    var last = st.transactions[2];
+    eq(last.type, 'expense', 'expense type');
+    eq(last.wallet, 'savings', 'savings wallet');
+    eq(last.category, '저축', '저축 category');
+    var parsed2 = TossParser.parseNotification('청약 40,000원');
+    L.addTransaction(parsed2, { source: 'quick', wallet: 'toss' });
+    eq(L.getState().transactions.length, 5, 'toss expense becomes pair');
+  });
+  test('57 직접 입력의 청약 문구 — 토스 출금 + 청약 입금 짝으로 저장', function () {
+    L.setStateForTest(savingsSample());
+    L.openEditModal(null, { date: '2027-01-10' });
+    var d = L.ui.modal.draft;
+    d.type = 'expense'; d.amount = '50,000'; d.merchant = '주택청약 납입'; d.category = '저축'; d.wallet = 'toss'; d.date = '2027-01-10'; d.time = '09:00';
+    L.saveEditFromForm();
+    var st = L.getState();
+    eq(st.transactions.length, 2, 'pair from manual entry');
+    eq(st.transactions[0].type, 'transfer_out', 'out');
+    eq(st.transactions[0].category, '저축', 'out category');
+    eq(st.transactions[1].type, 'transfer_in', 'in');
+    eq(st.transactions[1].wallet, 'savings', 'in wallet');
+    var b = L.walletBalances();
+    eq(b.toss, 950000, 'toss -50,000');
+    eq(b.savings, 550000, 'savings +50,000');
+    eq(b.total, 1500000, 'total unchanged');
+  });
+  test('58 고정 지출 반영 — 청약 문구는 짝으로 반영, 청약 지갑 고정비는 그대로, 중복 방지·삭제 연동', function () {
+    L.setStateForTest({
+      settings: { webhookUrl: '', token: '', budget: 0 },
+      wallets: { toss: { name: '토스', initialBalance: 1000000 }, savings: { name: '청약', initialBalance: 500000 } },
+      fixedExpenses: [
+        { id: 'fx_chung', name: '주택청약 납입', amount: 100000, day: 5, category: '저축', wallet: 'toss', memo: '' },
+        { id: 'fx_phone', name: '통신비', amount: 40000, day: 15, category: '기타', wallet: 'toss', memo: '' },
+        { id: 'fx_save', name: '청약통장', amount: 30000, day: 20, category: '저축', wallet: 'savings', memo: '' }
+      ],
+      transactions: []
+    });
+    var res = L.reflectFixedExpenses('2027-02');
+    eq(res.added, 3, 'three fixed items reflected');
+    var st = L.getState();
+    eq(st.transactions.length, 4, 'pair 2 + single 2');
+    var outC = st.transactions.filter(function (t) { return t.id === 'fxref-fx_chung-2027-02'; })[0];
+    ok(!!outC, 'fixed out id kept');
+    eq(outC.type, 'transfer_out', 'fixed out transfer_out');
+    eq(outC.wallet, 'toss', 'fixed out toss');
+    eq(outC.category, '저축', 'fixed out 저축');
+    var inC = L.findTransferPair(outC);
+    ok(!!inC && inC.type === 'transfer_in' && inC.wallet === 'savings' && inC.category === '저축', 'fixed in pair');
+    var saveWalletTx = st.transactions.filter(function (t) { return t.id === 'fxref-fx_save-2027-02'; })[0];
+    eq(saveWalletTx.type, 'expense', 'savings-wallet fixed not paired');
+    eq(saveWalletTx.wallet, 'savings', 'savings wallet kept');
+    var b = L.walletBalances();
+    eq(b.toss, 860000, 'toss 1,000,000 -100,000 -40,000');
+    eq(b.savings, 570000, 'savings 500,000 +100,000 -30,000');
+    var again = L.reflectFixedExpenses('2027-02');
+    eq(again.added, 0, 'no duplicate reflect');
+    eq(L.getState().transactions.length, 4, 'still 4');
+    L.openEditModal(outC.id);
+    L.doDelete();
+    eq(L.getState().transactions.length, 2, 'pair deleted together');
+    ok(!L.isFixedReflected('fx_chung', '2027-02'), 'no longer reflected');
+    var re = L.reflectFixedExpenses('2027-02');
+    eq(re.added, 1, 're-reflected once');
+    eq(L.getState().transactions.length, 4, '4 again');
+  });
+  test('59 통계·리포트 — 저축·헌금이 도넛/막대·리포트에 집계된다', function () {
+    var raw = '지갑 이동 · 토스 → 청약 100,000원 · 청약저축 자동이체 100,000원';
+    L.setStateForTest({
+      settings: { webhookUrl: '', token: '', budget: 300000 },
+      wallets: { toss: { name: '토스', initialBalance: 1000000 }, savings: { name: '청약', initialBalance: 500000 } },
+      transactions: [
+        { id: 's1', date: '2027-01-03', time: '12:00', type: 'expense', amount: 12000, merchant: '배달의민족', category: '식비', wallet: 'toss', createdAt: 1 },
+        { id: 's2', date: '2027-01-05', time: '10:00', type: 'expense', amount: 10000, merchant: '주일헌금', category: '헌금', wallet: 'toss', createdAt: 2 },
+        { id: 's3', date: '2027-01-06', time: '10:00', type: 'transfer_out', amount: 30000, merchant: '십일조', category: '헌금', wallet: 'toss', createdAt: 3 },
+        { id: 's4', date: '2027-01-07', time: '10:00', type: 'transfer_out', amount: 100000, merchant: '청약저축', category: '저축', wallet: 'toss', raw: raw, createdAt: 4 },
+        { id: 's5', date: '2027-01-07', time: '10:00', type: 'transfer_in', amount: 100000, merchant: '토스에서 이동', category: '저축', wallet: 'savings', raw: raw, createdAt: 4, excludeBudget: true }
+      ]
+    });
+    L.ui.ym = '2027-01';
+    var br = L.categoryBreakdown(L.getState().transactions, { excludeTransfer: true, excludeBudget: true });
+    eq(br.total, 152000, 'total includes 저축·헌금');
+    var map = {};
+    br.items.forEach(function (it) { map[it.category] = it.amount; });
+    eq(map['식비'], 12000, '식비');
+    eq(map['헌금'], 40000, '헌금 = 주일헌금 + 십일조');
+    eq(map['저축'], 100000, '저축 counted once');
+    eq(br.items[0].category, '저축', 'top category 저축');
+    L.ui.tab = 'stats'; L.ui.statsMode = 'category'; L.ui.statsExcludeTransfer = true; L.ui.statsExcludeBudget = true;
+    var h = L.statsHtml();
+    ok(h.indexOf('저축') !== -1 && h.indexOf('헌금') !== -1, 'stats legend shows 저축·헌금');
+    ok(h.indexOf('#0EA5E9') !== -1 && h.indexOf('#D97706') !== -1, 'chart colors used');
+    var r = L.buildReport('2027-01', { excludeTransfer: true, excludeBudget: true, now: new Date(2027, 0, 15) });
+    eq(r.spend, 152000, 'report spend');
+    eq(r.topCategory.category, '저축', 'report top category');
+    var rh = L.reportHtml(r);
+    ok(rh.indexOf('저축') !== -1 && rh.indexOf('헌금') !== -1, 'report shows categories');
+    ok(rh.indexOf('undefined') === -1 && rh.indexOf('NaN') === -1, 'clean report');
+    var txt = L.reportText('2027-01');
+    ok(txt.indexOf('최다 카테고리: 저축 100,000원') !== -1, 'report text top category');
+    var brAll = L.categoryBreakdown(L.getState().transactions, { excludeTransfer: false, excludeBudget: false });
+    var mapAll = {};
+    brAll.items.forEach(function (it) { mapAll[it.category] = it.amount; });
+    eq(mapAll['저축'], 100000, '저축 still 100,000 with transfer toggle off');
+    eq(mapAll['헌금'], 40000, '헌금 unchanged');
+    L.ui.statsMode = 'category';
+  });
+
   console.log('\n========================================');
   console.log('결과: 통과 ' + passed + '건 / 실패 ' + failed + '건 (전체 ' + (passed + failed) + '건)');
   if (failed > 0) {

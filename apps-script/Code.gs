@@ -11,7 +11,7 @@
  */
 
 /*!
- * 심동섭 가계부 — 토스(Toss) 알림 전용 파서 v2.0.0
+ * 심동섭 가계부 — 토스(Toss) 알림 전용 파서 v2.0.1
  * ------------------------------------------------------------
  * · 브라우저(index.html)와 Google Apps Script(apps-script/Code.gs)에서 그대로 쓰는 순수 JS
  * · 외부 라이브러리 없음 · DOM 의존 없음
@@ -29,7 +29,7 @@
 (function (root) {
   'use strict';
 
-  const VERSION = '2.0.0';
+  const VERSION = '2.0.1';
 
   /* ------------------------------------------------------------------
    * 1. 카테고리 · 거래 유형 정의
@@ -42,6 +42,8 @@
     { id: '쇼핑', emoji: '🛍️', color: '#A855F7' },
     { id: '문화·구독', emoji: '🎬', color: '#EC4899' },
     { id: '의료·건강', emoji: '💊', color: '#14B8A6' },
+    { id: '저축', emoji: '🏦', color: '#0EA5E9' },
+    { id: '헌금', emoji: '⛪', color: '#D97706' },
     { id: '이체', emoji: '🔁', color: '#8B95A1' },
     { id: '수입', emoji: '💰', color: '#3182F6' },
     { id: '기타', emoji: '📌', color: '#6B7684' }
@@ -109,11 +111,21 @@
       '이비인후과', '소아과', '산부인과', '비뇨기과', '신경외과', '정신건강', '건강검진', '검진',
       '물리치료', '처방', '조제', '의료', '헬스', '필라테스', '요가', '수영장', '수영', '국민체육',
       '체육센터', '스포츠센터', '다이어트', '영양제', '비타민', '유산균', '홍삼', '마사지', '안마', '사우나'
+    ],
+    '저축': [
+      '저축', '적금', '청약', '주택청약', '예금', '자유적금', '정기적금', '세이프박스', '저금통', '모으기',
+      '파킹통장'
+    ],
+    '헌금': [
+      '헌금', '십일조', '감사헌금', '주일헌금', '선교헌금', '건축헌금', '구제헌금', '교회'
     ]
   };
 
   // 키워드 스캔 순서 (쿠팡이츠→식비, 쿠팡→쇼핑처럼 앞선 카테고리가 우선)
-  const CATEGORY_SCAN_ORDER = ['식비', '카페·간식', '편의점·마트', '교통', '쇼핑', '문화·구독', '의료·건강'];
+  // 저축·헌금은 일반 지출 키워드 뒤에 두어 '교회 앞 식당' 같은 문구는 식비로 남게 한다.
+  const CATEGORY_SCAN_ORDER = ['식비', '카페·간식', '편의점·마트', '교통', '쇼핑', '문화·구독', '의료·건강', '저축', '헌금'];
+  // 송금·이체·입금 문구라도 문구 키워드로 먼저 분류하는 카테고리 (이체·수입보다 우선)
+  const PRIORITY_CATEGORY_IDS = ['저축', '헌금'];
 
   function escapeRegExp(s) {
     return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -144,16 +156,13 @@
   }
 
   const CATEGORY_RULES = compileCategoryRules();
+  const PRIORITY_RULES = CATEGORY_RULES.filter(function (rule) {
+    return PRIORITY_CATEGORY_IDS.indexOf(rule.id) !== -1;
+  });
 
-  function categorize(textOrMerchant, type) {
-    if (type === 'transfer_out' || type === 'transfer_in') return '이체';
-    if (type === 'income') return '수입';
-    const source = String(textOrMerchant == null ? '' : textOrMerchant);
-    if (!source.trim()) return '기타';
-    const haySpaced = source.toLowerCase().replace(/\s+/g, ' ');
-    const hayCompact = haySpaced.replace(/\s+/g, '');
-    for (let i = 0; i < CATEGORY_RULES.length; i++) {
-      const rule = CATEGORY_RULES[i];
+  function matchCategoryRules(rules, haySpaced, hayCompact) {
+    for (let i = 0; i < rules.length; i++) {
+      const rule = rules[i];
       for (let j = 0; j < rule.regexes.length; j++) {
         if (rule.regexes[j].test(haySpaced)) return rule.id;
       }
@@ -161,7 +170,24 @@
         if (rule.words[k] && hayCompact.indexOf(rule.words[k]) !== -1) return rule.id;
       }
     }
-    return '기타';
+    return '';
+  }
+
+  function categorize(textOrMerchant, type) {
+    const source = String(textOrMerchant == null ? '' : textOrMerchant);
+    const isTransfer = (type === 'transfer_out' || type === 'transfer_in');
+    const isIncome = (type === 'income');
+    if (!source.trim()) return isTransfer ? '이체' : (isIncome ? '수입' : '기타');
+    const haySpaced = source.toLowerCase().replace(/\s+/g, ' ');
+    const hayCompact = haySpaced.replace(/\s+/g, '');
+    // 송금·이체·입금으로 들어와도 '저축'(적금·청약 등)과 '헌금'(십일조·교회 등) 문구는 우선 분류한다.
+    if (isTransfer || isIncome) {
+      const priority = matchCategoryRules(PRIORITY_RULES, haySpaced, hayCompact);
+      if (priority) return priority;
+    }
+    if (isTransfer) return '이체';
+    if (isIncome) return '수입';
+    return matchCategoryRules(CATEGORY_RULES, haySpaced, hayCompact) || '기타';
   }
 
   /* ------------------------------------------------------------------
@@ -428,7 +454,11 @@
       if (/자동이체/.test(text)) memo = '자동이체';
       else if (/정기결제/.test(text)) memo = '정기결제';
     }
-    const category = categorize(merchant || text, type);
+    // 사람 이름만 가맹점으로 뽑힌 송금·이체·입금이라도 원문에 저축·헌금 문구가 있으면 그 카테고리로
+    const categorySource = (type === 'transfer_out' || type === 'transfer_in' || type === 'income')
+      ? ((merchant ? merchant + ' ' : '') + text)
+      : (merchant || text);
+    const category = categorize(categorySource, type);
     const meta = TYPE_META[type];
     return {
       ok: true,
@@ -484,25 +514,127 @@
     return 'tx_' + t.toString(36) + '_' + hashString(seed).slice(0, 8);
   }
 
+  // 같은 알림 문구인지 비교 (청약 자동 이동처럼 저장 시 유형·가맹점이 바뀐 행도 찾아내기 위함)
+  function sameRawText(a, b) {
+    const x = normalizeText(a);
+    const y = normalizeText(b);
+    if (!x || !y) return false;
+    return x === y || x.indexOf(y) !== -1 || y.indexOf(x) !== -1;
+  }
+
   // 최근 windowMs(기본 2분) 안에 같은 금액·유형·가맹점 기록이 있으면 중복으로 본다.
+  // 저장된 행의 원문이 같은 알림 문구를 품고 있고 금액도 같으면 중복으로 본다.
   function isDuplicate(list, candidate, nowMs, windowMs) {
     const win = typeof windowMs === 'number' ? windowMs : 120000;
     const now = typeof nowMs === 'number' ? nowMs : Date.now();
     const fp = fingerprint(candidate);
+    const candAmount = Math.round(Number(candidate && candidate.amount) || 0);
+    const candRaw = candidate ? candidate.raw : '';
     const arr = list || [];
     for (let i = 0; i < arr.length; i++) {
       const tx = arr[i];
       if (!tx) continue;
-      if (fingerprint(tx) !== fp) continue;
       let created = typeof tx.createdAt === 'number' ? tx.createdAt : Date.parse(tx.createdAt || '');
       if (isNaN(created)) continue;
-      if (Math.abs(now - created) <= win) return true;
+      if (Math.abs(now - created) > win) continue;
+      if (fingerprint(tx) === fp) return true;
+      if (Math.round(Number(tx.amount) || 0) === candAmount && sameRawText(tx.raw, candRaw)) return true;
     }
     return false;
   }
 
   /* ------------------------------------------------------------------
-   * 9. 내보내기
+   * 9. 청약 자동 저축 — 토스 출금 → 청약 지갑 입금 짝
+   * ------------------------------------------------------------------ */
+  const SAVINGS_KEYWORD = '청약';
+  const WALLET_SAVINGS = 'savings';
+  const TRANSFER_RAW_PREFIX = '지갑 이동';
+
+  function normWalletId(v) {
+    return String(v == null ? '' : v).trim().toLowerCase() === WALLET_SAVINGS ? WALLET_SAVINGS : 'toss';
+  }
+
+  // 출금성 거래(expense·transfer_out)의 가맹점·메모·원문에 '청약'이 있으면 토스→청약 자동 이동으로 본다.
+  // 환불·취소·입금성 거래, 청약 지갑에서 나가는 거래, 이미 지갑 이동으로 만든 거래는 제외한다.
+  function isSavingsMoveSource(tx) {
+    if (!tx) return false;
+    const type = String(tx.type || '');
+    if (type !== 'expense' && type !== 'transfer_out') return false;
+    if (normWalletId(tx.wallet) === WALLET_SAVINGS) return false;
+    const raw = String(tx.raw || '');
+    if (raw.indexOf(TRANSFER_RAW_PREFIX) === 0) return false;
+    const hay = [tx.merchant, tx.memo, tx.raw].join(' ');
+    return hay.indexOf(SAVINGS_KEYWORD) !== -1;
+  }
+
+  // 청약 자동 이동으로 만든 짝 거래인지 (지갑 이동 원문 + 저축 카테고리)
+  function isSavingsPairRow(tx) {
+    if (!tx) return false;
+    if (tx.category !== '저축') return false;
+    if (tx.type !== 'transfer_out' && tx.type !== 'transfer_in') return false;
+    return String(tx.raw || '').indexOf(TRANSFER_RAW_PREFIX) === 0;
+  }
+
+  // 이미 같은 청약 이동 짝이 있는지 (원문 일치 또는 같은 생성시각·금액, 2분 중복 포함)
+  function hasSavingsPair(list, tx, nowMs, windowMs) {
+    if (!tx) return false;
+    const arr = list || [];
+    const amount = Math.round(Number(tx.amount) || 0);
+    const raw = String(tx.raw || '');
+    const createdAt = Number(tx.createdAt) || 0;
+    const win = typeof windowMs === 'number' ? windowMs : 120000;
+    const now = typeof nowMs === 'number' ? nowMs : (createdAt || Date.now());
+    for (let i = 0; i < arr.length; i++) {
+      const o = arr[i];
+      if (!o) continue;
+      if (tx.id && o.id && o.id === tx.id) continue;
+      if (!isSavingsPairRow(o)) continue;
+      if (Math.round(Number(o.amount) || 0) !== amount) continue;
+      if (raw && sameRawText(o.raw, raw)) return true;
+      const oCreated = Number(o.createdAt) || 0;
+      if (createdAt > 0 && oCreated === createdAt) return true;
+      if (Math.abs(now - oCreated) <= win) return true;
+    }
+    return false;
+  }
+
+  // 출금성 거래 하나를 토스 출금(transfer_out) + 청약 입금(transfer_in) 짝으로 바꾼다.
+  // 두 행은 생성시각·금액·원문이 같아 지갑 이동 짝 삭제(findTransferPair)와 호환된다.
+  function buildSavingsPair(tx) {
+    const amount = Math.round(Number(tx.amount) || 0);
+    const createdAt = Number(tx.createdAt) || Date.now();
+    const sourceRaw = String(tx.raw || '').trim();
+    const raw = TRANSFER_RAW_PREFIX + ' · 토스 → 청약 ' + formatWon(amount) + (sourceRaw ? ' · ' + sourceRaw : '');
+    const merchant = sanitizeMerchant(tx.merchant) || '청약';
+    const out = Object.assign({}, tx, {
+      type: 'transfer_out',
+      amount: amount,
+      merchant: merchant,
+      category: '저축',
+      wallet: 'toss',
+      raw: raw,
+      createdAt: createdAt
+    });
+    const inId = 'tx_sav_' + hashString('savings|' + String(tx.id || '') + '|' + amount).slice(0, 10);
+    const inn = {
+      id: inId,
+      date: tx.date,
+      time: tx.time,
+      type: 'transfer_in',
+      amount: amount,
+      merchant: '토스에서 이동',
+      category: '저축',
+      memo: tx.memo || '',
+      raw: raw,
+      createdAt: createdAt,
+      excludeBudget: true,
+      wallet: 'savings'
+    };
+    return { out: out, inn: inn };
+  }
+
+  /* ------------------------------------------------------------------
+   * 10. 내보내기
    * ------------------------------------------------------------------ */
   const api = {
     VERSION: VERSION,
@@ -522,6 +654,11 @@
     findWonAmount: findWonAmount,
     fingerprint: fingerprint,
     isDuplicate: isDuplicate,
+    sameRawText: sameRawText,
+    isSavingsMoveSource: isSavingsMoveSource,
+    isSavingsPairRow: isSavingsPairRow,
+    hasSavingsPair: hasSavingsPair,
+    buildSavingsPair: buildSavingsPair,
     makeId: makeId,
     hash: hashString,
     formatWon: formatWon
@@ -533,7 +670,7 @@
 
 
 /* ==================================================================
- * 심동섭 가계부 — Google Apps Script 서버 파트 (v2.0)
+ * 심동섭 가계부 — Google Apps Script 서버 파트 (v2.0.1)
  * ------------------------------------------------------------------
  * · 위쪽의 TossParser(parser.js와 동일)를 그대로 사용합니다.
  * · 이 파일 하나만 Apps Script 편집기에 붙여넣고 저장하면 끝!
@@ -732,10 +869,14 @@ function handleNotify_(payload) {
       return;
     }
     // 중복 방지: 최근 2분 이내 같은 금액·유형·가맹점 기록이 있으면 무시
+    // (청약 자동 이동처럼 저장하며 유형·가맹점이 바뀐 짝은 같은 원문·금액으로도 찾는다)
     const fp = TossParser.fingerprint(parsed);
+    const parsedRaw = parsed.raw || line;
     const isDup = rows.some(function (row) {
-      return row && TossParser.fingerprint(row) === fp &&
-        Math.abs(nowMs - (Number(row.createdAt) || 0)) <= DEDUPE_WINDOW_MS;
+      if (!row) return false;
+      if (Math.abs(nowMs - (Number(row.createdAt) || 0)) > DEDUPE_WINDOW_MS) return false;
+      if (TossParser.fingerprint(row) === fp) return true;
+      return Number(row.amount) === Number(parsed.amount) && TossParser.sameRawText(row.raw, parsedRaw);
     });
     if (isDup) {
       duplicates.push({ raw: line, fingerprint: fp });
@@ -755,6 +896,16 @@ function handleNotify_(payload) {
       excludeBudget: false,
       wallet: normalizeWallet_(payload.wallet)
     };
+    // 청약 자동 저축: '청약' 문구가 든 출금성 알림이면 토스 출금 + 청약 입금 짝으로 기록한다.
+    if (TossParser.isSavingsMoveSource(item) && !TossParser.hasSavingsPair(rows, item, nowMs, DEDUPE_WINDOW_MS)) {
+      const pair = TossParser.buildSavingsPair(item);
+      appendRow_(pair.out);
+      rows.push(pair.out);
+      appendRow_(pair.inn);
+      rows.push(pair.inn);
+      added.push(pair.out, pair.inn);
+      return;
+    }
     appendRow_(item);
     rows.push(item);
     added.push(item);

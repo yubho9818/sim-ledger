@@ -420,15 +420,133 @@
       __mockSheet = saved;
     }
   });
-  test('36 setupSheet 재실행 — 12열 헤더 · Meta 유지 · 토큰 유지 · ping v2.0.0', function () {
+  test('36 setupSheet 재실행 — 12열 헤더 · Meta 유지 · 토큰 유지 · ping v2.0.1', function () {
     var t = setupSheet();
     eq(t, TOKEN, 'same token');
     eq(__mockSheet.rows[0].length, 12, '12 headers');
     eq(__mockSheet.rows[0][11], 'wallet', 'wallet header');
     ok(!!__mockSheets['Meta'], 'Meta kept');
     var p = get({ action: 'ping', token: TOKEN });
-    eq(p.version, '2.0.0', 'ping version');
+    eq(p.version, '2.0.1', 'ping version');
     ok(p.features.indexOf('wallet') !== -1 && p.features.indexOf('meta') !== -1, 'features');
+  });
+
+  console.log('\n[10] 저축·헌금 카테고리 · 청약 자동 저축 (v2.0.1)');
+  test('37 notify 청약 출금 — 토스 출금 + 청약 입금 짝 2행이 기록되고 서버 카테고리 메타에 저축·헌금', function () {
+    ok(!!TossParser.CATEGORY_META['저축'] && !!TossParser.CATEGORY_META['헌금'], 'category meta');
+    eq(TossParser.CATEGORY_META['저축'].color, '#0EA5E9', 'savings color');
+    eq(TossParser.CATEGORY_META['헌금'].emoji, '⛪', 'offering emoji');
+    var before = rowCount();
+    var r = post({ token: TOKEN, text: '[주택청약] 100,000원 출금', date: '2027-01-10', time: '09:00' });
+    eq(r.ok, true, 'ok');
+    eq(r.added.length, 2, 'pair added');
+    eq(rowCount(), before + 2, 'two sheet rows');
+    var out = r.added[0];
+    var inn = r.added[1];
+    eq(out.type, 'transfer_out', 'out type');
+    eq(out.wallet, 'toss', 'out wallet');
+    eq(out.category, '저축', 'out category');
+    eq(out.amount, 100000, 'out amount');
+    ok(/^지갑 이동/.test(out.raw), 'out raw marker');
+    eq(inn.type, 'transfer_in', 'in type');
+    eq(inn.wallet, 'savings', 'in wallet');
+    eq(inn.category, '저축', 'in category');
+    eq(inn.amount, 100000, 'in amount');
+    eq(inn.excludeBudget, true, 'in excludeBudget');
+    eq(inn.createdAt, out.createdAt, 'same createdAt');
+    eq(inn.raw, out.raw, 'same raw');
+    ok(inn.id !== out.id, 'different ids');
+    // 시트에도 두 행이 그대로 들어갔다
+    var last = __mockSheet.rows[__mockSheet.rows.length - 1];
+    eq(last[3], 'transfer_in', 'sheet type');
+    eq(last[11], 'savings', 'sheet wallet');
+  });
+  test('38 같은 청약 알림 재전송 — 유형이 바뀐 짝도 원문·금액으로 중복 판별', function () {
+    var before = rowCount();
+    var r = post({ token: TOKEN, text: '[주택청약] 100,000원 출금', date: '2027-01-10', time: '09:01' });
+    eq(r.ok, true, 'ok');
+    eq(r.duplicate, true, 'duplicate');
+    eq(r.added.length, 0, 'nothing added');
+    eq(rowCount(), before, 'row count unchanged');
+  });
+  test('39 notify 청약저축 자동이체 — 지출로 파싱돼도 짝으로 1회만 기록', function () {
+    var before = rowCount();
+    var r = post({ token: TOKEN, text: '청약저축 자동이체 20,000원', date: '2027-01-11', time: '10:00', wallet: 'toss' });
+    eq(r.added.length, 2, 'pair added');
+    eq(rowCount(), before + 2, 'two rows');
+    eq(r.added[0].type, 'transfer_out', 'out');
+    eq(r.added[0].wallet, 'toss', 'out wallet');
+    eq(r.added[0].category, '저축', 'out category');
+    eq(r.added[0].amount, 20000, 'out amount');
+    eq(r.added[1].type, 'transfer_in', 'in');
+    eq(r.added[1].wallet, 'savings', 'in wallet');
+    eq(r.added[1].category, '저축', 'in category');
+    eq(r.added[1].amount, 20000, 'in amount');
+    // 재전송은 중복
+    var r2 = post({ token: TOKEN, text: '청약저축 자동이체 20,000원', date: '2027-01-11', time: '10:01' });
+    eq(r2.duplicate, true, 'duplicate on resend');
+    eq(rowCount(), before + 2, 'still two rows');
+  });
+  test('40 청약 취소·입금 알림과 청약 지갑 출금은 자동 짝을 만들지 않는다', function () {
+    var before = rowCount();
+    var r1 = post({ token: TOKEN, text: '청약 5,000원 결제 취소', date: '2027-01-12', time: '11:00' });
+    eq(r1.added.length, 1, 'refund single');
+    eq(r1.added[0].type, 'refund', 'refund type');
+    var r2 = post({ token: TOKEN, text: '청약저축 30,000원 입금', date: '2027-01-12', time: '11:05' });
+    eq(r2.added.length, 1, 'income single');
+    eq(r2.added[0].type, 'income', 'income type');
+    eq(r2.added[0].category, '저축', 'income text 청약 → 저축');
+    var r3 = post({ token: TOKEN, text: '청약 40,000원', date: '2027-01-12', time: '11:10', wallet: 'savings' });
+    eq(r3.ignored, true, 'notify ignores quick one-line input (quick:false)');
+    // 앱 add 로 들어온 청약 지갑 지출은 짝을 만들지 않는다
+    var beforeAdd = rowCount();
+    var r4 = post({ token: TOKEN, action: 'add', item: { id: 'tx_sav_wallet_add', date: '2027-01-12', time: '11:20', type: 'expense', amount: 40000, merchant: '청약', category: '저축', wallet: 'savings' } });
+    eq(r4.added, true, 'add ok');
+    eq(beforeAdd + 1, rowCount(), 'single row added');
+    eq(rowCount(), before + 3, 'refund + income + savings expense = 3 rows added');
+  });
+  test('41 notify 저축·헌금 문구 — 십일조 송금은 헌금, 적금 자동이체는 저축', function () {
+    var before = rowCount();
+    var r1 = post({ token: TOKEN, text: '토스뱅크 50,000원 송금 · 십일조', date: '2027-01-13', time: '12:00' });
+    eq(r1.added.length, 1, 'single offering');
+    eq(r1.added[0].type, 'transfer_out', 'offering type');
+    eq(r1.added[0].category, '헌금', 'offering category');
+    var r2 = post({ token: TOKEN, text: '토스뱅크 300,000원 자동이체 · 적금', date: '2027-01-13', time: '12:05' });
+    eq(r2.added.length, 1, 'single savings');
+    eq(r2.added[0].type, 'expense', 'savings type');
+    eq(r2.added[0].category, '저축', 'savings category');
+    eq(rowCount(), before + 2, 'two rows');
+  });
+  test('42 add — 저축·헌금 카테고리와 청약 짝 행을 그대로 저장한다', function () {
+    var before = rowCount();
+    var outItem = { id: 'tx_pair_out_1', date: '2027-01-14', time: '09:00', type: 'transfer_out', amount: 50000, merchant: '주택청약', category: '저축', memo: '', raw: '지갑 이동 · 토스 → 청약 50,000원 · 주택청약 50000', createdAt: 1767230000000, excludeBudget: false, wallet: 'toss' };
+    var inItem = { id: 'tx_pair_in_1', date: '2027-01-14', time: '09:00', type: 'transfer_in', amount: 50000, merchant: '토스에서 이동', category: '저축', memo: '', raw: '지갑 이동 · 토스 → 청약 50,000원 · 주택청약 50000', createdAt: 1767230000000, excludeBudget: true, wallet: 'savings' };
+    var r1 = post({ token: TOKEN, action: 'add', item: outItem });
+    var r2 = post({ token: TOKEN, action: 'add', item: inItem });
+    eq(r1.added, true, 'out added');
+    eq(r2.added, true, 'in added');
+    eq(r1.transaction.category, '저축', 'out category kept');
+    eq(r2.transaction.category, '저축', 'in category kept');
+    eq(r2.transaction.wallet, 'savings', 'in wallet kept');
+    eq(r2.transaction.excludeBudget, true, 'in excludeBudget kept');
+    var list = post({ token: TOKEN, action: 'list' });
+    var found = list.transactions.filter(function (t) { return t.id === 'tx_pair_out_1' || t.id === 'tx_pair_in_1'; });
+    eq(found.length, 2, 'both listed');
+    eq(rowCount(), before + 2, 'two rows');
+    // 잘못된 카테고리 보정 시에도 청약 문구면 저축으로 분류
+    var r3 = post({ token: TOKEN, action: 'add', item: { id: 'tx_badcat_chung', date: '2027-01-14', time: '10:00', type: 'expense', amount: 60000, merchant: '주택청약', category: '없는카테고리', wallet: 'toss' } });
+    eq(r3.transaction.category, '저축', 'invalid category → 저축');
+  });
+  test('43 delete — 청약 짝 두 행 모두 삭제 요청으로 사라진다', function () {
+    var before = rowCount();
+    var d1 = post({ token: TOKEN, action: 'delete', id: 'tx_pair_out_1' });
+    eq(d1.deleted, true, 'out deleted');
+    var d2 = post({ token: TOKEN, action: 'delete', id: 'tx_pair_in_1' });
+    eq(d2.deleted, true, 'in deleted');
+    eq(rowCount(), before - 2, 'two rows removed');
+    var list = post({ token: TOKEN, action: 'list' });
+    var found = list.transactions.filter(function (t) { return t.id === 'tx_pair_out_1' || t.id === 'tx_pair_in_1'; });
+    eq(found.length, 0, 'both gone');
   });
 
   console.log('\n========================================');

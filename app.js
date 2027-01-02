@@ -19,7 +19,7 @@
   const HAS_DOM = (typeof document !== 'undefined' && document !== null && typeof window !== 'undefined');
 
   const APP_NAME = '심동섭 가계부';
-  const APP_VERSION = '2.0.0';
+  const APP_VERSION = '2.0.1';
   const STORAGE_KEY = 'sim-ledger-v1';
   const DEDUPE_WINDOW_MS = 2 * 60 * 1000;
   const WALLET_IDS = ['toss', 'savings'];
@@ -28,6 +28,9 @@
   const TYPES = P.TYPE_META;
   const CATS = P.CATEGORIES;
   const CAT_MAP = P.CATEGORY_META;
+  // 이체·수입으로 들어와도 카테고리가 유지되는 특별 카테고리 (저축·헌금)
+  const SPECIAL_SPEND_CATS = ['저축', '헌금'];
+  function isSpecialSpendCat(cat) { return SPECIAL_SPEND_CATS.indexOf(cat) !== -1; }
   const TYPE_ORDER = ['expense', 'income', 'refund', 'transfer_out', 'transfer_in'];
   const IGNORE_REASON_LABEL = {
     promo: '광고·혜택·안내 문구',
@@ -455,6 +458,12 @@
         synced: false,
         source: 'fixed'
       };
+      const pair = savingsPairFor(tx, state.transactions);
+      if (pair) {
+        const saved = pushSavingsPair(pair, 'fixed');
+        added.push(saved.out);
+        return;
+      }
       state.transactions.push(tx);
       added.push(tx);
     });
@@ -463,6 +472,28 @@
       added.forEach(function (tx) { queueAdd(tx); });
     }
     return { added: added.length, skipped: skipped };
+  }
+
+  // 출금성 거래에 '청약' 문구가 있으면 토스 출금 + 청약 입금 짝으로 바꿀 수 있는지 확인한다.
+  // 이미 같은 청약 이동 짝이 있으면 null을 돌려 중복 생성을 막는다.
+  function savingsPairFor(tx, list) {
+    if (!P.isSavingsMoveSource(tx)) return null;
+    if (P.hasSavingsPair(list || state.transactions, tx, tx.createdAt, DEDUPE_WINDOW_MS)) return null;
+    return P.buildSavingsPair(tx);
+  }
+
+  // 청약 이동 짝 두 건을 저장하고 서버로 올린다. (토스 출금 → 청약 입금)
+  function pushSavingsPair(pair, source) {
+    const src = source || 'savings-auto';
+    const out = normalizeTx(pair.out);
+    const inn = normalizeTx(pair.inn);
+    out.source = src; inn.source = src;
+    out.synced = false; inn.synced = false;
+    state.transactions.push(out, inn);
+    saveState();
+    queueAdd(out);
+    queueAdd(inn);
+    return { out: out, inn: inn };
   }
 
   // 지갑 간 이동: 출금성 이체(보내는 지갑) + 입금성 이체(받는 지갑) 두 건으로 기록
@@ -542,8 +573,11 @@
     const map = {};
     (list || []).forEach(function (t) {
       const isTransfer = (t.type === 'transfer_out' || t.type === 'transfer_in');
-      if (excludeTransfer && isTransfer) return;
+      const special = isSpecialSpendCat(t.category);
+      if (excludeTransfer && isTransfer && !special) return;
       if (excludeBudget && t.excludeBudget) return;
+      // 청약 자동 저축의 청약 쪽 입금 짝은 토스 출금의 반대편이라 지출 차트에 중복 계상하지 않는다.
+      if (t.type === 'transfer_in' && P.isSavingsPairRow(t)) return;
       let signed = 0;
       if (t.type === 'expense') signed = t.amount;
       else if (t.type === 'refund') signed = -t.amount;
@@ -2047,6 +2081,12 @@
       synced: false,
       source: opts.source || 'quick'
     };
+    // '청약' 문구가 든 출금이면 토스 출금 + 청약 입금 짝으로 저장한다.
+    const pair = savingsPairFor(tx, state.transactions);
+    if (pair) {
+      const saved = pushSavingsPair(pair, opts.source || 'quick');
+      return saved.out;
+    }
     state.transactions.push(tx);
     saveState();
     queueAdd(tx);
@@ -2072,8 +2112,9 @@
     }
     const type = TYPES[d.type] ? d.type : 'expense';
     let category = CAT_MAP[d.category] ? d.category : '기타';
-    if (type === 'transfer_out' || type === 'transfer_in') category = '이체';
-    if (type === 'income') category = '수입';
+    const keepSpecial = isSpecialSpendCat(category);
+    if ((type === 'transfer_out' || type === 'transfer_in') && !keepSpecial) category = '이체';
+    if (type === 'income' && !keepSpecial) category = '수입';
     const time = /^\d{2}:\d{2}/.test(String(d.time || '')) ? String(d.time).slice(0, 5) : hm(new Date());
     const merchant = String(d.merchant || '').trim().slice(0, 60);
     const memo = String(d.memo || '').trim().slice(0, 200);
@@ -2100,10 +2141,17 @@
         merchant: merchant, category: category, memo: memo, raw: '',
         createdAt: Date.now(), excludeBudget: !!d.excludeBudget, wallet: wallet, synced: false, source: 'manual'
       };
-      state.transactions.push(tx);
-      saveState();
-      queueAdd(tx);
-      toast('내역을 추가했어요');
+      // 직접 입력에 '청약' 문구가 있으면 토스 출금 + 청약 입금 짝으로 저장한다.
+      const pair = savingsPairFor(tx, state.transactions);
+      if (pair) {
+        pushSavingsPair(pair, 'manual');
+        toast('청약 저축으로 기록했어요 · 토스 → 청약');
+      } else {
+        state.transactions.push(tx);
+        saveState();
+        queueAdd(tx);
+        toast('내역을 추가했어요');
+      }
     }
     ui.sheet = null;
     ui.modal = null;

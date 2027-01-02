@@ -315,6 +315,92 @@
     assertEqual(r.raw, '[토스뱅크] 12,500원 결제 · 스타벅스', 'raw');
   });
 
+  console.log('\n[9] 저축 · 헌금 카테고리와 청약 자동 저축 (v2.0.1)');
+  test('53 카테고리 12종 — 저축·헌금 메타(이모지·색)· VERSION 2.0.1', function () {
+    assertEqual(P.VERSION, '2.0.1', 'version');
+    assertEqual(P.CATEGORIES.length, 12, 'category count');
+    assertEqual(P.CATEGORY_META['저축'].id, '저축', 'savings meta');
+    assertEqual(P.CATEGORY_META['저축'].emoji, '🏦', 'savings emoji');
+    assertEqual(P.CATEGORY_META['저축'].color, '#0EA5E9', 'savings color');
+    assertEqual(P.CATEGORY_META['헌금'].emoji, '⛪', 'offering emoji');
+    assertEqual(P.CATEGORY_META['헌금'].color, '#D97706', 'offering color');
+    var ids = P.CATEGORIES.map(function (c) { return c.id; });
+    ['식비', '카페·간식', '편의점·마트', '교통', '쇼핑', '문화·구독', '의료·건강', '저축', '헌금', '이체', '수입', '기타'].forEach(function (id) {
+      assertTrue(ids.indexOf(id) !== -1, 'missing category ' + id);
+    });
+  });
+  test('54 저축 자동 분류 키워드', function () {
+    ['저축', '적금', '청약', '주택청약', '예금', '자유적금', '정기적금', '세이프박스', '저금통', '모으기', '파킹통장'].forEach(function (kw) {
+      assertEqual(P.categorize(kw + ' 상품', 'expense'), '저축', kw);
+    });
+  });
+  test('55 헌금 자동 분류 키워드', function () {
+    ['헌금', '십일조', '감사헌금', '주일헌금', '선교헌금', '건축헌금', '구제헌금', '교회'].forEach(function (kw) {
+      assertEqual(P.categorize(kw + ' 안내', 'expense'), '헌금', kw);
+    });
+  });
+  test('56 송금·이체·입금 우선순위 — 저축·헌금 > 이체/수입, 일반 지출은 그대로', function () {
+    assertEqual(P.categorize('주택청약', 'transfer_out'), '저축', 'savings transfer');
+    assertEqual(P.categorize('십일조', 'transfer_out'), '헌금', 'offering transfer');
+    assertEqual(P.categorize('청약저축', 'transfer_in'), '저축', 'savings transfer in');
+    assertEqual(P.categorize('교회헌금', 'income'), '헌금', 'offering income');
+    assertEqual(P.categorize('홍길동', 'transfer_out'), '이체', 'plain transfer stays 이체');
+    assertEqual(P.categorize('급여', 'income'), '수입', 'plain income stays 수입');
+    assertEqual(P.categorize('교회 앞 식당', 'expense'), '식비', 'normal keyword first for expense');
+    assertEqual(P.categorize('적금', 'expense'), '저축', 'expense savings');
+  });
+  test('57 알림 파싱 — 적금·청약·세이프박스·십일조·교회 송금', function () {
+    expectTx('토스뱅크 300,000원 자동이체 · 적금', { type: 'expense', amount: 300000, merchant: '적금', category: '저축' });
+    expectTx('청약저축 자동이체 20,000원', { type: 'expense', amount: 20000, merchant: '청약저축', category: '저축' });
+    expectTx('토스뱅크 90,000원 출금 · 세이프박스', { type: 'transfer_out', amount: 90000, merchant: '세이프박스', category: '저축' });
+    expectTx('토스뱅크 50,000원 송금 · 십일조', { type: 'transfer_out', amount: 50000, merchant: '십일조', category: '헌금' });
+    expectTx('교회 100,000원 이체', { type: 'transfer_out', amount: 100000, merchant: '교회', category: '헌금' });
+    expectTx('김목사님께 100,000원 헌금 송금', { type: 'transfer_out', amount: 100000, merchant: '김목사', category: '헌금' });
+    expectTx('주일헌금 50,000원 송금', { type: 'transfer_out', amount: 50000, merchant: '주일헌금', category: '헌금' });
+  });
+  test('58 한 줄 빠른 입력 — 저축·헌금', function () {
+    expectTx('저축 100000', { type: 'expense', amount: 100000, merchant: '저축', category: '저축', origin: 'quick' });
+    expectTx('적금 300000', { type: 'expense', amount: 300000, category: '저축', origin: 'quick' });
+    expectTx('청약 200000', { type: 'expense', amount: 200000, category: '저축', origin: 'quick' });
+    expectTx('헌금 10000', { type: 'expense', amount: 10000, category: '헌금', origin: 'quick' });
+    expectTx('십일조 50000', { type: 'expense', amount: 50000, category: '헌금', origin: 'quick' });
+    expectTx('주일 헌금 5000', { type: 'expense', amount: 5000, category: '헌금', origin: 'quick' });
+  });
+  test('59 청약 자동 이동 원본 판별 — 출금성 + 청약 문구만', function () {
+    assertEqual(P.isSavingsMoveSource({ type: 'expense', amount: 20000, merchant: '청약저축', raw: '청약저축 자동이체 20,000원', wallet: 'toss' }), true, 'expense savings');
+    assertEqual(P.isSavingsMoveSource({ type: 'transfer_out', amount: 100000, merchant: '', raw: '[주택청약] 100,000원 출금', wallet: 'toss' }), true, 'transfer_out raw tag');
+    assertEqual(P.isSavingsMoveSource({ type: 'expense', amount: 50000, merchant: '청약통장 납입', raw: '', wallet: 'toss' }), true, 'merchant keyword');
+    assertEqual(P.isSavingsMoveSource({ type: 'expense', amount: 50000, merchant: '생활비', memo: '청약 아님', raw: '', wallet: 'toss' }), true, 'memo keyword');
+    assertEqual(P.isSavingsMoveSource({ type: 'refund', amount: 5000, merchant: '청약', raw: '청약 5,000원 결제 취소', wallet: 'toss' }), false, 'refund excluded');
+    assertEqual(P.isSavingsMoveSource({ type: 'income', amount: 30000, merchant: '청약저축', raw: '청약저축 30,000원 입금', wallet: 'toss' }), false, 'income excluded');
+    assertEqual(P.isSavingsMoveSource({ type: 'expense', amount: 100000, merchant: '청약', raw: '', wallet: 'savings' }), false, 'savings wallet excluded');
+    assertEqual(P.isSavingsMoveSource({ type: 'transfer_out', amount: 100000, merchant: '청약으로 이동', raw: '지갑 이동 · 토스 → 청약 100,000원', wallet: 'toss' }), false, 'already wallet transfer');
+    assertEqual(P.isSavingsMoveSource({ type: 'expense', amount: 12000, merchant: '스타벅스', raw: '[토스뱅크] 12,500원 결제 · 스타벅스', wallet: 'toss' }), false, 'unrelated');
+  });
+  test('60 buildSavingsPair — 토스 출금 + 청약 입금 짝, 중복 방지', function () {
+    var src = { id: 'tx_src_1', date: '2027-01-02', time: '10:00', type: 'expense', amount: 20000, merchant: '청약저축', category: '저축', memo: '', raw: '청약저축 자동이체 20,000원', createdAt: 1767230000000, excludeBudget: false, wallet: 'toss', source: 'webhook' };
+    var pair = P.buildSavingsPair(src);
+    assertEqual(pair.out.type, 'transfer_out', 'out type');
+    assertEqual(pair.out.wallet, 'toss', 'out wallet');
+    assertEqual(pair.out.category, '저축', 'out category');
+    assertEqual(pair.out.id, 'tx_src_1', 'out keeps id');
+    assertEqual(pair.inn.type, 'transfer_in', 'in type');
+    assertEqual(pair.inn.wallet, 'savings', 'in wallet');
+    assertEqual(pair.inn.category, '저축', 'in category');
+    assertEqual(pair.inn.amount, 20000, 'in amount');
+    assertEqual(pair.inn.excludeBudget, true, 'in excludeBudget');
+    assertEqual(pair.inn.createdAt, pair.out.createdAt, 'same createdAt');
+    assertEqual(pair.inn.raw, pair.out.raw, 'same raw');
+    assertTrue(/^지갑 이동/.test(pair.out.raw), 'raw starts with 지갑 이동');
+    assertTrue(pair.inn.raw.indexOf('청약저축 자동이체 20,000원') !== -1, 'original raw kept');
+    assertTrue(pair.inn.id !== pair.out.id && /^tx_sav_/.test(pair.inn.id), 'deterministic in id');
+    assertEqual(P.isSavingsPairRow(pair.out), true, 'pair row detected');
+    assertEqual(P.hasSavingsPair([], src), false, 'no pair yet');
+    assertEqual(P.hasSavingsPair([pair.out, pair.inn], src, src.createdAt + 1000, 120000), true, 'existing pair detected');
+    assertEqual(P.isDuplicate([pair.out, pair.inn], src, src.createdAt + 1000, 120000), true, 'same notification duplicate after pair');
+    assertEqual(P.isDuplicate([pair.out, pair.inn], src, src.createdAt + 130000, 120000), false, 'after window ok');
+  });
+
   console.log('\n========================================');
   console.log('결과: 통과 ' + passed + '건 / 실패 ' + failed + '건 (전체 ' + (passed + failed) + '건)');
   if (failed > 0) {
